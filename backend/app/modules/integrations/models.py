@@ -42,8 +42,8 @@ class WebhookEvent(BaseModel, TenantMixin):
     __tablename__ = "integration_webhook_events"
     __table_args__ = (
         UniqueConstraint(
-            "provider", "event_type", "external_event_id",
-            name="uq_integration_webhook_event_provider_type_external",
+            "tenant_id", "provider", "event_type", "external_event_id",
+            name="uq_integration_webhook_event_tenant_provider_type_external",
         ),
     )
 

@@ -12,6 +12,12 @@ from app.modules.identity.router import (
     roles_router,
     users_router,
 )
+from app.modules.integrations.enterprise_router import (
+    router as enterprise_integrations_router,
+)
+from app.modules.integrations.enterprise_router import (
+    webhook_router as enterprise_webhook_router,
+)
 from app.modules.integrations.external_router import router as external_integrations_router
 from app.modules.integrations.router import router as integrations_router
 from app.modules.inventory.router import router as inventory_router
@@ -45,5 +51,7 @@ api_router.include_router(marketing_router)
 api_router.include_router(settings_router)
 api_router.include_router(integrations_router)
 api_router.include_router(external_integrations_router)
+api_router.include_router(enterprise_integrations_router)
+api_router.include_router(enterprise_webhook_router)
 api_router.include_router(analytics_router)
 api_router.include_router(ai_router)

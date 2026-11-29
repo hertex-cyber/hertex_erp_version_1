@@ -3,6 +3,7 @@ import { clearTokens, getAccessToken, getCsrfToken, setAccessToken } from './tok
 
 const runtimeEnv = import.meta.env ?? {}
 const baseURL = runtimeEnv.VITE_API_URL || '/api/v1'
+export const apiBaseUrl = baseURL
 const VOLATILE_KEY_FIELDS = new Set(['idempotency_key', 'reversal_reference', 'csrf_token'])
 const sessionSalt = globalThis.crypto?.randomUUID?.() ?? `session-${Date.now()}`
 const idempotencyCache = new Map()

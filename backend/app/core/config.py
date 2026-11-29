@@ -38,6 +38,9 @@ class Settings(BaseSettings):
     META_ACCESS_TOKEN: str | None = None
     RAZORPAY_KEY_ID: str | None = None
     RAZORPAY_KEY_SECRET: str | None = None
+    INTEGRATION_LIVE_CALLS_ENABLED: bool = False
+    INTEGRATION_HTTP_TIMEOUT_SECONDS: float = 15.0
+    INTEGRATION_HTTP_MAX_RETRIES: int = 3
 
     AUTO_CREATE_TABLES: bool = False
     AUTO_SEED: bool = False

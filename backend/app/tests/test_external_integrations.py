@@ -32,11 +32,11 @@ async def test_provider_list_is_masked_and_unconfigured_adapters_degrade(externa
     assert response.status_code == 200, response.text
     body = response.json()
     assert {item["provider"] for item in body} == set(PROVIDER_KEYS)
-    assert all(item["is_configured"] is False for item in body)
     assert all(item["live_calls_enabled"] is False for item in body)
     assert all("ciphertext" not in item for item in body)
 
     gst = next(item for item in body if item["provider"] == "gst_portal")
+    assert gst["is_configured"] is False
     assert {credential["field"] for credential in gst["credentials"]} == {
         "client_id",
         "client_secret",

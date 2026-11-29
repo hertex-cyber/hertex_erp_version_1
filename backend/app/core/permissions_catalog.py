@@ -158,6 +158,7 @@ EXTRA_PERMISSIONS: dict[str, tuple[str, str, str]] = {
         "Manage encrypted setting secrets",
     ),
     "integrations.channel.manage": ("integrations", "manage", "Manage WhatsApp/Meta channels"),
+    "integrations.enterprise.sync": ("integrations", "sync", "Run Zoho and SAP sync jobs"),
     "crm.lead.convert": ("crm", "convert", "Convert qualified leads into deals"),
     "crm.lead.rescore": ("crm", "rescore", "Recalculate explainable lead scores"),
     "crm.lead.merge": ("crm", "merge", "Merge duplicate leads"),

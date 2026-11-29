@@ -61,8 +61,14 @@ async def record_webhook_event(
     payload: dict[str, Any],
     signature_valid: bool,
 ) -> Optional[WebhookEvent]:
+    tenant_filter = (
+        WebhookEvent.tenant_id.is_(None)
+        if tenant_id is None
+        else WebhookEvent.tenant_id == tenant_id
+    )
     existing = await db.scalar(
         select(WebhookEvent.id).where(
+            tenant_filter,
             WebhookEvent.provider == provider,
             WebhookEvent.event_type == event_type,
             WebhookEvent.external_event_id == external_event_id,

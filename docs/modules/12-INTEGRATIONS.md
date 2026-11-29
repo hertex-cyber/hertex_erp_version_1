@@ -2,7 +2,7 @@
 
 **Module owner:** Integrations
 **Rank:** the transport layer behind `Best-Product-Plan §2.2` (WhatsApp as a *transactional* channel) — if this is weak, the whole conversational product story is weak
-**Current state:** webhook + channel-message store exist; **no real outbound send, no signature verification, no adapter abstraction, no consent enforcement**
+**Current state:** webhook signature verification, adapter-based outbound send, consent enforcement, external credential vault and Zoho/SAP gateway adapters are implemented; template/flow/payment expansion areas remain
 **Date:** 2026-07-17
 
 ---
@@ -16,23 +16,25 @@ The single gateway between Hertex and the outside world's channels: WhatsApp (Cl
 
 ---
 
-## 2. Current state (verified 2026-07-17)
+## 2. Current state (verified 2026-11-21)
 
 | Asset | State |
 |---|---|
-| `ChannelMessage` (`channel_messages`) | ✅ table with `channel, direction, external_id, contact_name, contact_phone, module, related_id, payload, status, sent_at` |
-| Webhook GET (verify token) | ✅ `router.py:31-41` |
-| Webhook POST (inbound) | ✅ `router.py:42-66` — parses Meta payload → `ChannelMessage(status=received)`, publishes `channel_message.received` |
-| `POST /send` | ✅ `router.py:103` — creates `ChannelMessage(status=queued)` via `engage_bridge.send_message`, publishes `channel_message.queued` |
-| **Real outbound send** | ❌ **nothing calls the Meta Graph API** — `send_message` only inserts a queued row. No HTTP client, no token use |
-| **Webhook signature verification** | ❌ **no `X-Hub-Signature-256` check** despite `META_APP_SECRET` in config |
-| **Adapter abstraction** | ❌ no `ChannelAdapter`/`WhatsAppCloudAdapter` interface (plan's `ChannelAdapter` never materialised) |
-| **Consent enforcement** | ❌ nothing reads `whatsapp_opt_in` before outbound |
-| **Template/flow management** | ❌ no template CRUD, no Meta approval tracking, no Flows |
-| **Conversions API / Catalog sync** | ❌ |
-| **Payment gateway** | ❌ Razorpay keys in config, no integration code |
+| `ChannelMessage` (`channel_messages`) | ✅ table with `channel, direction, external_id, contact, module, payload, status, sent_at` |
+| Webhook GET (verify token) | ✅ `backend/app/modules/integrations/router.py:79-87` |
+| Webhook POST (inbound) | ✅ `backend/app/modules/integrations/router.py:90-241` — verifies `X-Hub-Signature-256`, records `WebhookEvent`, parses Meta payload, publishes `channel_message.received` |
+| `POST /send` | ✅ `backend/app/modules/integrations/router.py:277-301` — creates `ChannelMessage(status=queued)` via `engage_bridge.send_message`, publishes `channel_message.queued` |
+| Real outbound send | ✅ `backend/app/modules/integrations/adapters.py:21-92` calls Meta Graph API through `WhatsAppCloudAdapter` |
+| Webhook signature verification | ✅ `backend/app/modules/integrations/service.py:24-31` verifies `X-Hub-Signature-256` with `META_APP_SECRET` |
+| Adapter abstraction | ✅ `backend/app/modules/integrations/adapters.py` plus external adapter factory |
+| Consent enforcement | ✅ `backend/app/modules/integrations/service.py:88-132` checks `ConsentRecord` and WhatsApp opt-in |
+| External credential vault | ✅ encrypted provider credentials with rotation in `backend/app/modules/integrations/external_credentials.py` |
+| Zoho/SAP gateway | ✅ see `12A-ZOHO-SAP-INTEGRATION-IMPLEMENTATION-PLAN.md` |
+| Template/flow management | ❌ no template CRUD, no Meta approval tracking, no Flows |
+| Conversions API / Catalog sync | ❌ |
+| Payment gateway | ❌ Razorpay keys in config, no integration code |
 
-**Headline:** the *shape* of the channel is right (webhook + message store + event), but **nothing is connected**. Outbound messages are rows that never leave the server; inbound messages aren't signature-verified, so a forged webhook can inject records. This module is the single biggest gap against the product's #2 differentiator.
+**Headline:** the messaging gateway is connected and signed. Remaining expansion work is template/flow management, payment capture, CAPI/catalog sync and provider-specific operational workflows.
 
 ---
 

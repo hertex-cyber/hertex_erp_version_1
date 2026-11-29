@@ -642,6 +642,91 @@ DESCRIPTORS: tuple[SettingDescriptor, ...] = (
         "OCR API key",
         aliases=("integrations.external.ocr.api_key", "integrations.ocr.api_key"),
     ),
+    _secret(
+        "zoho_books.client_id",
+        "Zoho Books client ID",
+        aliases=("integrations.external.zoho_books.client_id",),
+    ),
+    _secret(
+        "zoho_books.client_secret",
+        "Zoho Books client secret",
+        aliases=("integrations.external.zoho_books.client_secret",),
+    ),
+    _secret(
+        "zoho_books.refresh_token",
+        "Zoho Books refresh token",
+        aliases=("integrations.external.zoho_books.refresh_token",),
+    ),
+    _secret(
+        "zoho_books.organization_id",
+        "Zoho Books organisation ID",
+        aliases=("integrations.external.zoho_books.organization_id",),
+    ),
+    _secret(
+        "zoho_books.data_center",
+        "Zoho Books data centre",
+        aliases=("integrations.external.zoho_books.data_center",),
+    ),
+    _secret(
+        "zoho_books.webhook_secret",
+        "Zoho Books webhook token",
+        aliases=("integrations.external.zoho_books.webhook_secret",),
+    ),
+    _secret(
+        "zoho_inventory.client_id",
+        "Zoho Inventory client ID",
+        aliases=("integrations.external.zoho_inventory.client_id",),
+    ),
+    _secret(
+        "zoho_inventory.client_secret",
+        "Zoho Inventory client secret",
+        aliases=("integrations.external.zoho_inventory.client_secret",),
+    ),
+    _secret(
+        "zoho_inventory.refresh_token",
+        "Zoho Inventory refresh token",
+        aliases=("integrations.external.zoho_inventory.refresh_token",),
+    ),
+    _secret(
+        "zoho_inventory.organization_id",
+        "Zoho Inventory organisation ID",
+        aliases=("integrations.external.zoho_inventory.organization_id",),
+    ),
+    _secret(
+        "zoho_inventory.data_center",
+        "Zoho Inventory data centre",
+        aliases=("integrations.external.zoho_inventory.data_center",),
+    ),
+    _secret(
+        "zoho_inventory.webhook_secret",
+        "Zoho Inventory webhook token",
+        aliases=("integrations.external.zoho_inventory.webhook_secret",),
+    ),
+    _secret(
+        "sap_s4hana.base_url",
+        "SAP S/4HANA base URL",
+        aliases=("integrations.external.sap_s4hana.base_url",),
+    ),
+    _secret(
+        "sap_s4hana.token_url",
+        "SAP S/4HANA token URL",
+        aliases=("integrations.external.sap_s4hana.token_url",),
+    ),
+    _secret(
+        "sap_s4hana.client_id",
+        "SAP S/4HANA client ID",
+        aliases=("integrations.external.sap_s4hana.client_id",),
+    ),
+    _secret(
+        "sap_s4hana.client_secret",
+        "SAP S/4HANA client secret",
+        aliases=("integrations.external.sap_s4hana.client_secret",),
+    ),
+    _secret(
+        "sap_s4hana.webhook_secret",
+        "SAP Integration Suite webhook secret",
+        aliases=("integrations.external.sap_s4hana.webhook_secret",),
+    ),
 )
 
 BY_KEY: dict[str, SettingDescriptor] = {descriptor.key: descriptor for descriptor in DESCRIPTORS}

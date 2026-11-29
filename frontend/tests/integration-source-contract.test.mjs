@@ -18,6 +18,19 @@ test('external integration screen calls every provider credential endpoint', () 
   assert.match(externalSource, /\/integrations\/external\/providers\/\$\{[^}]+\}\/test-connection`/)
 })
 
+test('external integration screen runs enterprise syncs and shows webhook setup', () => {
+  assert.match(externalSource, /api\.get\('\/integrations\/enterprise\/sync-runs'\)/)
+  assert.match(externalSource, /api\.get\('\/integrations\/enterprise\/records'\)/)
+  assert.match(externalSource, /api\.get\('\/integrations\/enterprise\/reconciliation'\)/)
+  assert.match(externalSource, /api\.post\('\/integrations\/enterprise\/sync'/)
+  assert.match(externalSource, /integrations\.enterprise\.sync/)
+  assert.match(externalSource, /\/integrations\/zoho\/webhook/)
+  assert.match(externalSource, /\/integrations\/sap\/webhook/)
+  assert.match(externalSource, /apiBaseUrl/)
+  assert.match(externalSource, /X-Hertex-Webhook-Token/)
+  assert.match(externalSource, /X-Hertex-Signature/)
+})
+
 test('external integration screen keeps secrets write-only and records last test result', () => {
   assert.match(externalSource, /type="password"/)
   assert.match(externalSource, /autoComplete="new-password"/)

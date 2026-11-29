@@ -27,6 +27,7 @@ Deep, code-verified module planning for **hertex-erp**. Each doc follows the 18-
 | 10 | [SUPPORT](10-SUPPORT.md) | SLA policies, WhatsApp→ticket, CSAT, AI triage | ✅ | — |
 | 11 | [MARKETING](11-MARKETING.md) | Segment engine, send executor, CTWA, Conversions API | ✅ | — |
 | 12 | [INTEGRATIONS](12-INTEGRATIONS.md) | Adapter abstraction, signature verification, outbound send, payments, Meta | ✅ | — |
+| 12A | [ZOHO + SAP INTEGRATION PLAN](12A-ZOHO-SAP-INTEGRATION-IMPLEMENTATION-PLAN.md) | Zoho Books/Inventory and SAP S/4HANA credentials, OAuth, OData reads, signed webhooks, sync runs and reconciliation | 🟢 implemented / locally verified | M1–M5 |
 | 13 | [ANALYTICS](13-ANALYTICS.md) | Materialised views, report registry, export, AI digest | ✅ | — |
 | 14 | [AI](14-AI.md) | Ask Hertex LLM, Tier 1 models, Tier 3 action layer | ✅ | — |
 | 15 | [SETTINGS](15-SETTINGS.md) | App settings + atomic document numbering (FY-aware) | ✅ | — |
@@ -40,7 +41,7 @@ Deep, code-verified module planning for **hertex-erp**. Each doc follows the 18-
 | 20 | [ASSETS](20-ASSETS.md) | Fixed assets, depreciation, disposal, ITC reversal | ✅ | — |
 | 99 | [IMPLEMENTATION-SEQUENCE](99-IMPLEMENTATION-SEQUENCE.md) | Ordered master roadmap (phases 0–6), dependency graph, MVP slice | ✅ | — |
 
-**26 docs total** (00–20 + 08a + 09a + 15A + 16B + 99 index/sequence).
+**27 docs total** (00–20 + 08a + 09a + 12A + 15A + 16B + 99 index/sequence).
 
 ---
 

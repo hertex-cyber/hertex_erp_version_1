@@ -9,6 +9,7 @@ from pydantic import Field, SecretStr
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.audit import record_audit
+from app.core.config import settings
 from app.core.exceptions import NotFoundError, ValidationError
 from app.core.schemas import ORMModel
 from app.modules.identity.models import User
@@ -20,6 +21,9 @@ PROVIDER_E_INVOICE_PORTAL = "e_invoice_portal"
 PROVIDER_BANK_FEED = "bank_feed"
 PROVIDER_PAYMENT_GATEWAY = "payment_gateway"
 PROVIDER_OCR = "ocr"
+PROVIDER_ZOHO_BOOKS = "zoho_books"
+PROVIDER_ZOHO_INVENTORY = "zoho_inventory"
+PROVIDER_SAP_S4HANA = "sap_s4hana"
 
 PROVIDER_KEYS: tuple[str, ...] = (
     PROVIDER_GST_PORTAL,
@@ -27,6 +31,13 @@ PROVIDER_KEYS: tuple[str, ...] = (
     PROVIDER_BANK_FEED,
     PROVIDER_PAYMENT_GATEWAY,
     PROVIDER_OCR,
+    PROVIDER_ZOHO_BOOKS,
+    PROVIDER_ZOHO_INVENTORY,
+    PROVIDER_SAP_S4HANA,
+)
+
+LIVE_PROVIDERS: frozenset[str] = frozenset(
+    {PROVIDER_ZOHO_BOOKS, PROVIDER_ZOHO_INVENTORY, PROVIDER_SAP_S4HANA}
 )
 
 SECRET_KEY_PREFIX = "integrations.external"
@@ -36,6 +47,11 @@ FIELD_CLIENT_SECRET = "client_secret"
 FIELD_API_KEY = "api_key"
 FIELD_API_SECRET = "api_secret"
 FIELD_WEBHOOK_SECRET = "webhook_secret"
+FIELD_REFRESH_TOKEN = "refresh_token"
+FIELD_ORGANIZATION_ID = "organization_id"
+FIELD_DATA_CENTER = "data_center"
+FIELD_BASE_URL = "base_url"
+FIELD_TOKEN_URL = "token_url"
 
 MAX_CREDENTIAL_LENGTH = 4096
 MAX_REASON_LENGTH = 500
@@ -73,6 +89,41 @@ PROVIDERS: dict[str, ExternalProviderDescriptor] = {
         key=PROVIDER_OCR,
         label="OCR service",
         fields=(FIELD_API_KEY,),
+    ),
+    PROVIDER_ZOHO_BOOKS: ExternalProviderDescriptor(
+        key=PROVIDER_ZOHO_BOOKS,
+        label="Zoho Books",
+        fields=(
+            FIELD_CLIENT_ID,
+            FIELD_CLIENT_SECRET,
+            FIELD_REFRESH_TOKEN,
+            FIELD_ORGANIZATION_ID,
+            FIELD_DATA_CENTER,
+            FIELD_WEBHOOK_SECRET,
+        ),
+    ),
+    PROVIDER_ZOHO_INVENTORY: ExternalProviderDescriptor(
+        key=PROVIDER_ZOHO_INVENTORY,
+        label="Zoho Inventory",
+        fields=(
+            FIELD_CLIENT_ID,
+            FIELD_CLIENT_SECRET,
+            FIELD_REFRESH_TOKEN,
+            FIELD_ORGANIZATION_ID,
+            FIELD_DATA_CENTER,
+            FIELD_WEBHOOK_SECRET,
+        ),
+    ),
+    PROVIDER_SAP_S4HANA: ExternalProviderDescriptor(
+        key=PROVIDER_SAP_S4HANA,
+        label="SAP S/4HANA Cloud",
+        fields=(
+            FIELD_BASE_URL,
+            FIELD_TOKEN_URL,
+            FIELD_CLIENT_ID,
+            FIELD_CLIENT_SECRET,
+            FIELD_WEBHOOK_SECRET,
+        ),
     ),
 }
 
@@ -246,6 +297,7 @@ class ExternalCredentialsService:
                 )
         configured = [item.field for item in credentials if item.configured]
         missing = [name for name in descriptor.fields if name not in configured]
+        is_live_provider = descriptor.key in LIVE_PROVIDERS
         return ExternalProviderRead(
             provider=descriptor.key,
             label=descriptor.label,
@@ -254,6 +306,8 @@ class ExternalCredentialsService:
             configured_fields=configured,
             missing_fields=missing,
             credentials=credentials,
+            adapter_mode="live_http" if is_live_provider else "simulated",
+            live_calls_enabled=is_live_provider and settings.INTEGRATION_LIVE_CALLS_ENABLED,
         )
 
     async def list_providers(
@@ -389,12 +443,12 @@ class ExternalCredentialsService:
             )
             if raw:
                 credentials[name] = raw
-        adapter = build_adapter(
+        async with build_adapter(
             provider=descriptor.key,
             required_fields=descriptor.fields,
             credentials=credentials,
-        )
-        result: ConnectionResult = await adapter.test_connection()
+        ) as adapter:
+            result: ConnectionResult = await adapter.test_connection()
         await record_audit(
             db,
             user=user,

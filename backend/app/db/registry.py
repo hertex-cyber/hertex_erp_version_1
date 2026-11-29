@@ -13,6 +13,9 @@ from app.modules.finance import control_service as _finance_control_service  # n
 from app.modules.finance import models as _finance_models  # noqa: F401
 from app.modules.hr import models as _hr_models  # noqa: F401
 from app.modules.identity import models as _identity_models  # noqa: F401
+from app.modules.integrations import (
+    enterprise_models as _enterprise_integration_models,  # noqa: F401
+)
 from app.modules.integrations import models as _integrations_models  # noqa: F401
 from app.modules.inventory import models as _inventory_models  # noqa: F401
 from app.modules.marketing import models as _marketing_models  # noqa: F401

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { RefreshCw, ShieldCheck } from 'lucide-react'
+import { Database, RefreshCw, ShieldCheck } from 'lucide-react'
 import {
   Badge,
   EmptyState,
@@ -8,12 +8,34 @@ import {
   SectionCard,
   Spinner,
 } from '../../components/ui'
-import { api, apiErrorMessage } from '../../lib/api'
+import { api, apiBaseUrl, apiErrorMessage } from '../../lib/api'
 import { dateTimeLabel, titleCase } from '../../lib/format'
 import { useAuth } from '../../store/auth'
 import { toast } from '../../store/toast'
 
 const TEST_RESULTS_KEY = 'hertex.external-integration-tests'
+
+const ENTERPRISE_OPERATIONS = {
+  zoho_books: [
+    { value: 'contacts', label: 'Customers and contacts' },
+    { value: 'invoices', label: 'Invoices' },
+  ],
+  zoho_inventory: [
+    { value: 'items', label: 'Items' },
+    { value: 'sales_orders', label: 'Sales orders' },
+  ],
+  sap_s4hana: [
+    { value: 'business_partners', label: 'Business partners' },
+    { value: 'accounting_documents', label: 'Accounting documents' },
+    { value: 'billing_documents', label: 'Billing documents' },
+  ],
+}
+
+const WEBHOOK_PATHS = {
+  zoho_books: '/integrations/zoho/webhook',
+  zoho_inventory: '/integrations/zoho/inventory/webhook',
+  sap_s4hana: '/integrations/sap/webhook',
+}
 
 function readTestResults() {
   if (typeof window === 'undefined') return {}
@@ -42,18 +64,36 @@ export default function ExternalIntegrationsPage() {
   const [windowHours, setWindowHours] = useState(72)
   const [editorError, setEditorError] = useState('')
   const [saving, setSaving] = useState(false)
+  const canSync = canWrite || can('integrations.enterprise.sync')
+  const [operation, setOperation] = useState('')
+  const [syncing, setSyncing] = useState(false)
+  const [syncResult, setSyncResult] = useState(null)
+  const [runs, setRuns] = useState([])
+  const [records, setRecords] = useState([])
+  const [reconciliation, setReconciliation] = useState({ items: [], total_records: 0 })
 
   const load = useCallback(async () => {
     setLoading(true)
     setError('')
     try {
-      const { data } = await api.get('/integrations/external/providers')
-      const items = Array.isArray(data) ? data : []
+      const [providersResponse, runsResponse, recordsResponse, reconciliationResponse] =
+        await Promise.all([
+          api.get('/integrations/external/providers'),
+          api.get('/integrations/enterprise/sync-runs'),
+          api.get('/integrations/enterprise/records'),
+          api.get('/integrations/enterprise/reconciliation'),
+        ])
+      const items = Array.isArray(providersResponse.data) ? providersResponse.data : []
       setProviders(items)
       setSelected((current) =>
         items.some((item) => item.provider === current)
           ? current
           : items[0]?.provider ?? '',
+      )
+      setRuns(Array.isArray(runsResponse.data) ? runsResponse.data : [])
+      setRecords(Array.isArray(recordsResponse.data) ? recordsResponse.data : [])
+      setReconciliation(
+        reconciliationResponse.data ?? { items: [], total_records: 0 },
       )
     } catch (requestError) {
       setError(apiErrorMessage(requestError, 'Could not load external providers.'))
@@ -81,6 +121,37 @@ export default function ExternalIntegrationsPage() {
     () => providers.find((provider) => provider.provider === selected) ?? null,
     [providers, selected],
   )
+
+  const availableOperations = ENTERPRISE_OPERATIONS[selected] ?? []
+  const webhookPath = WEBHOOK_PATHS[selected]
+  const webhookUrl = !webhookPath
+    ? ''
+    : apiBaseUrl.startsWith('http')
+      ? `${apiBaseUrl}${webhookPath}`
+      : `${typeof window === 'undefined' ? '' : window.location.origin}${apiBaseUrl}${webhookPath}`
+
+  useEffect(() => {
+    setOperation(availableOperations[0]?.value ?? '')
+  }, [selected])
+
+  const runEnterpriseSync = async () => {
+    if (!selectedProvider || !operation) return
+    setSyncing(true)
+    try {
+      const { data } = await api.post('/integrations/enterprise/sync', {
+        provider: selectedProvider.provider,
+        operation,
+        max_records: 100,
+      })
+      setSyncResult(data)
+      toast.success('Sync completed', `${data.records_processed} records processed.`)
+      await load()
+    } catch (requestError) {
+      toast.error('Could not run sync', apiErrorMessage(requestError))
+    } finally {
+      setSyncing(false)
+    }
+  }
 
   const applyCredential = (providerKey, credential) => {
     setProviders((current) =>
@@ -243,8 +314,10 @@ export default function ExternalIntegrationsPage() {
         <ShieldCheck className="mt-0.5 shrink-0 text-primary" size={18} />
         <p>
           Credentials are write-only. After saving, the API returns masks and key metadata only;
-          secret values cannot be read back. Connection checks are simulated and never transmit
-          credentials to the provider.
+          secret values cannot be read back.{' '}
+          {selectedProvider?.live_calls_enabled
+            ? 'Connection checks and syncs use the configured provider endpoints over HTTPS.'
+            : 'Connection checks and syncs are simulated; no external calls are made.'}
         </p>
       </div>
 
@@ -411,6 +484,140 @@ export default function ExternalIntegrationsPage() {
             </SectionCard>
           )}
         </div>
+      )}
+
+      {canRead && (
+        <SectionCard
+          title="Enterprise sync & reconciliation"
+          description="Run safe Zoho and SAP reads, inspect idempotent run history and configure signed webhook delivery."
+          action={
+            canSync && (
+              <button
+                type="button"
+                className="btn-primary"
+                onClick={runEnterpriseSync}
+                disabled={!selectedProvider || !operation || syncing}
+              >
+                {syncing ? 'Syncing…' : 'Run sync'}
+              </button>
+            )
+          }
+        >
+          <div className="grid gap-5 p-5 lg:grid-cols-2">
+            <div className="space-y-4">
+              <div>
+                <p className="text-xs font-bold uppercase tracking-wider text-muted">
+                  Sync operation
+                </p>
+                <div className="mt-2 flex flex-wrap gap-2">
+                  <Badge>{selectedProvider?.label ?? 'No provider selected'}</Badge>
+                  <Badge>
+                    {selectedProvider?.live_calls_enabled ? 'live calls' : 'simulated'}
+                  </Badge>
+                  <Badge>
+                    {selectedProvider?.is_configured ? 'credentials ready' : 'credentials incomplete'}
+                  </Badge>
+                </div>
+              </div>
+              <label className="form-label">
+                Operation
+                <select
+                  className="input mt-1.5"
+                  value={operation}
+                  onChange={(event) => setOperation(event.target.value)}
+                  disabled={!availableOperations.length}
+                >
+                  {availableOperations.map((item) => (
+                    <option key={item.value} value={item.value}>
+                      {item.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <div className="rounded-xl border border-line bg-surface-2/40 p-4">
+                <p className="flex items-center gap-2 text-sm font-semibold text-ink">
+                  <Database size={15} /> Webhook endpoint
+                </p>
+                <p className="mt-2 break-all font-mono text-[11px] text-ink-soft">
+                  {webhookUrl || 'Select a Zoho or SAP provider'}
+                </p>
+                <p className="mt-2 text-xs text-muted">
+                  {selected === 'sap_s4hana'
+                    ? 'Send X-Hertex-Timestamp and X-Hertex-Signature: HMAC-SHA256 of the raw body with the webhook secret.'
+                    : 'Configure X-Hertex-Webhook-Token with the webhook secret in Zoho workflow rules.'}
+                </p>
+              </div>
+              {syncResult && (
+                <div className="rounded-xl border border-primary/20 bg-primary-soft/40 p-4 text-xs text-ink-soft">
+                  <p className="font-semibold text-ink">Last sync</p>
+                  <p className="mt-1">
+                    {syncResult.status} · {syncResult.records_processed} processed ·{' '}
+                    {syncResult.records_created} created · {syncResult.records_updated} updated
+                  </p>
+                  <p className="mt-1 font-mono text-[11px]">{syncResult.idempotency_key}</p>
+                </div>
+              )}
+            </div>
+            <div className="space-y-4">
+              <div>
+                <p className="text-xs font-bold uppercase tracking-wider text-muted">
+                  Reconciliation
+                </p>
+                <p className="mt-1 text-2xl font-semibold text-ink">
+                  {reconciliation.total_records ?? 0} records
+                </p>
+                <div className="mt-2 flex flex-wrap gap-2">
+                  {(reconciliation.items ?? []).map((item) => (
+                    <Badge key={`${item.provider}:${item.external_type}:${item.status}`}>
+                      {item.provider} · {item.external_type} · {item.status} · {item.count}
+                    </Badge>
+                  ))}
+                </div>
+              </div>
+              <div>
+                <p className="text-xs font-bold uppercase tracking-wider text-muted">
+                  Recent runs
+                </p>
+                <div className="mt-2 divide-y divide-line rounded-xl border border-line">
+                  {runs.slice(0, 5).map((run) => (
+                    <div key={run.id} className="flex items-center justify-between gap-3 px-4 py-2.5">
+                      <span className="text-xs text-ink-soft">
+                        {run.provider} · {run.operation}
+                      </span>
+                      <div className="flex items-center gap-2">
+                        <Badge>{run.status}</Badge>
+                        <span className="text-[11px] text-muted">
+                          {dateTimeLabel(run.started_at)}
+                        </span>
+                      </div>
+                    </div>
+                  ))}
+                  {!runs.length && (
+                    <p className="px-4 py-4 text-xs text-muted">No sync runs yet.</p>
+                  )}
+                </div>
+              </div>
+              <div>
+                <p className="text-xs font-bold uppercase tracking-wider text-muted">
+                  Recent external records
+                </p>
+                <div className="mt-2 divide-y divide-line rounded-xl border border-line">
+                  {records.slice(0, 5).map((record) => (
+                    <div key={record.id} className="flex items-center justify-between gap-3 px-4 py-2.5">
+                      <span className="truncate text-xs text-ink-soft">
+                        {record.provider} · {record.external_type} · {record.external_id}
+                      </span>
+                      <Badge>{record.status}</Badge>
+                    </div>
+                  ))}
+                  {!records.length && (
+                    <p className="px-4 py-4 text-xs text-muted">No reconciled records yet.</p>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+        </SectionCard>
       )}
 
       <Modal

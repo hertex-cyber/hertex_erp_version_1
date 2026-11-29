@@ -78,6 +78,7 @@ class CRUDService:
         number_prefix: Optional[str] = None,
         number_key: Optional[str] = None,
         immutable: bool = False,
+        before_write: Optional[Callable[[dict[str, Any]], dict[str, Any]]] = None,
     ):
         self.model = model
         self.search_fields = search_fields
@@ -88,6 +89,7 @@ class CRUDService:
         self.number_prefix = number_prefix
         self.number_key = number_key
         self.immutable = immutable
+        self.before_write = before_write
 
     def base_select(self, user: User) -> Select:
         stmt = select(self.model)
@@ -154,6 +156,8 @@ class CRUDService:
             data["tenant_id"] = user.tenant_id
         if hasattr(self.model, "created_by_id") and "created_by_id" not in data:
             data["created_by_id"] = user.id
+        if self.before_write:
+            data = self.before_write(data)
         number = None
         if self.number_field and not data.get(self.number_field):
             from app.modules.settings.numbering import document_number
@@ -187,6 +191,8 @@ class CRUDService:
         if self.immutable:
             raise ForbiddenError(f"{self.model.__name__} records are immutable")
         obj = await self.get(db, user, item_id)
+        if self.before_write:
+            data = self.before_write(data)
         for field, value in data.items():
             if hasattr(obj, field):
                 setattr(obj, field, value)
@@ -228,6 +234,7 @@ def build_crud_router(
     update_enabled: bool = True,
     delete_enabled: bool = True,
     immutable: bool = False,
+    before_write: Optional[Callable[[dict[str, Any]], dict[str, Any]]] = None,
     update_guard: Optional[Callable[[AsyncSession, User, Any, dict[str, Any]], Awaitable[None]]] = None,
     delete_guard: Optional[Callable[[AsyncSession, User, Any], Awaitable[None]]] = None,
     idempotency_hooks: Optional[tuple[Callable, Callable]] = None,
@@ -249,6 +256,7 @@ def build_crud_router(
         number_prefix=number_prefix,
         number_key=number_key,
         immutable=immutable,
+        before_write=before_write,
     )
 
     read_dep = require_permissions(f"{permission_prefix}.read")
