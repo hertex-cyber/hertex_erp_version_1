@@ -225,6 +225,7 @@ const RAW_NAV_GROUPS = [
       { label: 'Leave requests', to: '/hr/leave', icon: CalendarDays, permission: 'hr.leaverequest.read' },
       { label: 'Payroll', to: '/hr/payroll', icon: Wallet, permission: 'hr.payrollrun.read' },
       { label: 'Payslips', to: '/hr/payslips', icon: FileText, permission: 'hr.payslip.read' },
+      { label: 'Hiring pipeline', to: '/hr/recruitment', icon: BriefcaseBusiness, permission: 'hr.recruitment.read' },
     ],
   },
   {

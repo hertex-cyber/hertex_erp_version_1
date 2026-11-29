@@ -85,6 +85,7 @@ const AttendancePage = lazy(() => import('./pages/resources/hr').then((module) =
 const LeavePage = lazy(() => import('./pages/resources/hr').then((module) => ({ default: module.LeavePage })))
 const PayrollPage = lazy(() => import('./pages/resources/hr').then((module) => ({ default: module.PayrollPage })))
 const PayslipsPage = lazy(() => import('./pages/resources/hr').then((module) => ({ default: module.PayslipsPage })))
+const RecruitmentPage = lazy(() => import('./pages/resources/hr').then((module) => ({ default: module.RecruitmentPage })))
 
 const ProjectsPage = lazy(() => import('./pages/resources/projects').then((module) => ({ default: module.ProjectsPage })))
 const WorkItemsPage = lazy(() => import('./pages/resources/projects').then((module) => ({ default: module.WorkItemsPage })))
@@ -300,6 +301,7 @@ export default function App() {
           <Route path="/hr/leave" element={<Page><LeavePage /></Page>} />
           <Route path="/hr/payroll" element={<Page><PayrollPage /></Page>} />
           <Route path="/hr/payslips" element={<Page><PayslipsPage /></Page>} />
+          <Route path="/hr/recruitment" element={<Page><RecruitmentPage /></Page>} />
 
           <Route path="/projects" element={<Navigate to="/projects/projects" replace />} />
           <Route path="/projects/projects" element={<Page><ProjectsPage /></Page>} />

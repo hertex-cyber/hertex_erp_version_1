@@ -12,7 +12,8 @@ from app.modules.finance.models import (
     JournalEntry,
     JournalLine,
 )
-from app.modules.hr.models import Employee, PayrollRun, Payslip
+from app.modules.hr.models import Employee, PayrollRun, Payslip, StatutoryRule, StatutoryRuleSet
+from app.modules.hr.statutory import compute_statutory, resolve_rule_set
 
 
 @pytest.mark.asyncio
@@ -25,12 +26,15 @@ async def test_payroll_process_posts_balanced_month_end_journal_once(client, aut
     run_id = None
     journal_id = None
     financial_period_id = None
+    rule_set_id = None
     expected = {
         "gross": Decimal("0"),
         "pf": Decimal("0"),
         "esi": Decimal("0"),
         "tds": Decimal("0"),
         "net": Decimal("0"),
+        "gratuity": Decimal("0"),
+        "deductions": Decimal("0"),
     }
 
     try:
@@ -69,6 +73,30 @@ async def test_payroll_process_posts_balanced_month_end_journal_once(client, aut
         run_id = run.json()["id"]
         async with AsyncSessionLocal() as db:
             created_employee = await db.get(Employee, UUID(employee_id))
+            rule_set = await db.scalar(
+                select(StatutoryRuleSet).where(
+                    StatutoryRuleSet.tenant_id == created_employee.tenant_id,
+                    StatutoryRuleSet.status == "draft",
+                )
+            )
+            assert rule_set is not None, "seed statutory rule set is missing"
+            rule_set_id = rule_set.id
+            rule_set.status = "active"
+            rules = list(
+                (
+                    await db.scalars(
+                        select(StatutoryRule).where(
+                            StatutoryRule.rule_set_id == rule_set.id,
+                        )
+                    )
+                ).all()
+            )
+            for rule in rules:
+                rule.status = "active"
+                rule.rule_value_json = {
+                    **rule.rule_value_json,
+                    "verification": "VERIFIED",
+                }
             employees = list(
                 (
                     await db.scalars(
@@ -80,24 +108,29 @@ async def test_payroll_process_posts_balanced_month_end_journal_once(client, aut
                     )
                 ).all()
             )
+            resolved = await resolve_rule_set(
+                db,
+                created_employee.tenant_id,
+                date(2097, 2, 28),
+                rule_set_id=rule_set.id,
+            )
             for item in employees:
-                gross = Decimal(item.salary or 0)
-                pf = (gross * Decimal("0.12")).quantize(Decimal("0.01"))
-                esi = (
-                    (gross * Decimal("0.0075")).quantize(Decimal("0.01"))
-                    if gross <= 21000
-                    else Decimal("0")
+                item.pf_eligible = False
+                item.esi_eligible = False
+                item.pt_state = "NA"
+                item.tax_regime = "new"
+                computation = compute_statutory(
+                    item, Decimal(item.salary or 0), resolved
                 )
-                tds = (
-                    (gross * Decimal("0.05")).quantize(Decimal("0.01"))
-                    if gross > 50000
-                    else Decimal("0")
-                )
-                expected["gross"] += gross
-                expected["pf"] += pf
-                expected["esi"] += esi
-                expected["tds"] += tds
-                expected["net"] += gross - pf - esi - tds
+                assert not computation.validation_errors, computation.validation_errors
+                expected["gross"] += computation.gross
+                expected["pf"] += computation.employee_deductions["pf_employee"]
+                expected["esi"] += computation.employee_deductions["esi_employee"]
+                expected["tds"] += computation.employee_deductions["tds"]
+                expected["net"] += computation.net_payable
+                expected["gratuity"] += computation.employer_contributions["gratuity"]
+                expected["deductions"] += computation.total_employee_deductions
+            await db.commit()
 
         duplicate = await client.post(
             "/api/v1/hr/payroll-runs",
@@ -115,9 +148,7 @@ async def test_payroll_process_posts_balanced_month_end_journal_once(client, aut
         journal_id = run_data["journal_entry_id"]
         assert run_data["status"] == "processed"
         assert Decimal(run_data["total_gross"]) == expected["gross"]
-        assert Decimal(run_data["total_deductions"]) == (
-            expected["pf"] + expected["esi"] + expected["tds"]
-        )
+        assert Decimal(run_data["total_deductions"]) == expected["deductions"]
         assert Decimal(run_data["total_net"]) == expected["net"]
 
         retry = await client.post(
@@ -149,17 +180,40 @@ async def test_payroll_process_posts_balanced_month_end_journal_once(client, aut
                     .where(JournalLine.journal_entry_id == entry.id)
                 )
             ).all()
-            journal_accounts = {
-                code: (line.debit, line.credit) for line, code in rows
-            }
-            assert journal_accounts["5200"] == (expected["gross"], Decimal("0.00"))
+            journal_accounts: dict[str, tuple[Decimal, Decimal]] = {}
+            for line, code in rows:
+                debit, credit = journal_accounts.get(code, (Decimal("0"), Decimal("0")))
+                journal_accounts[code] = (debit + line.debit, credit + line.credit)
+            assert journal_accounts["5200"] == (
+                expected["gross"] + expected["gratuity"],
+                Decimal("0.00"),
+            )
             assert journal_accounts["2240"] == (Decimal("0.00"), expected["net"])
-            for code, key in (("2210", "pf"), ("2220", "esi"), ("2230", "tds")):
+            for code, key in (("2210", "pf"), ("2220", "esi"), ("2230", "tds"), ("2280", "gratuity")):
                 if expected[key]:
                     assert journal_accounts[code] == (Decimal("0.00"), expected[key])
 
     finally:
         async with AsyncSessionLocal() as db:
+            if rule_set_id:
+                rule_set = await db.get(StatutoryRuleSet, UUID(str(rule_set_id)))
+                if rule_set is not None:
+                    rule_set.status = "draft"
+                rules = list(
+                    (
+                        await db.scalars(
+                            select(StatutoryRule).where(
+                                StatutoryRule.rule_set_id == rule_set_id
+                            )
+                        )
+                    ).all()
+                )
+                for rule in rules:
+                    rule.status = "draft"
+                    rule.rule_value_json = {
+                        **rule.rule_value_json,
+                        "verification": "UNVERIFIED",
+                    }
             if run_id:
                 await db.execute(delete(Payslip).where(Payslip.payroll_run_id == UUID(run_id)))
                 await db.execute(delete(PayrollRun).where(PayrollRun.id == UUID(run_id)))

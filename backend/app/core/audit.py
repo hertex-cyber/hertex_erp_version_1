@@ -14,11 +14,13 @@ REDACTED_KEYS = {
     "refresh_token", "secret", "mfa_secret", "totp_secret", "code", "recovery_codes",
     "api_key", "api_secret", "client_secret", "auth_token", "webhook_secret",
     "ciphertext", "plaintext", "private_key", "access_token",
+    "salary", "bank_account", "pan_number", "aadhaar_last4", "uan_number",
+    "pf_number", "esic_number", "app_key",
 }
 
 REDACTED_SUFFIXES = (
     "_password", "_secret", "_token", "_api_key", ".api_key", ".client_secret",
-    ".auth_token", ".webhook_secret", ".api_secret",
+    ".auth_token", ".webhook_secret", ".api_secret", "_ciphertext", "_nonce",
 )
 
 REDACTED = "__redacted__"

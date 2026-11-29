@@ -8,12 +8,13 @@ import math
 import re
 from collections.abc import Awaitable, Callable, Sequence
 from datetime import date, datetime
+from decimal import Decimal, InvalidOperation
 from typing import Any, Optional
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel
-from sqlalchemy import Select, Uuid, func, or_, select
+from sqlalchemy import Boolean, Date, DateTime, Numeric, Select, Uuid, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -97,6 +98,31 @@ class CRUDService:
             stmt = stmt.options(*self.load_options)
         return tenant_scoped(stmt, self.model, user)
 
+    def coerce_write_values(self, data: dict[str, Any]) -> dict[str, Any]:
+        coerced: dict[str, Any] = {}
+        for field, value in data.items():
+            column = getattr(self.model, field, None)
+            if value is None or column is None or not hasattr(column, "type"):
+                coerced[field] = value
+                continue
+            column_type = column.type
+            if isinstance(column_type, Uuid):
+                coerced[field] = value if isinstance(value, UUID) else coerce_identifier(value, field)
+            elif isinstance(column_type, Date) and isinstance(value, str):
+                coerced[field] = date.fromisoformat(value[:10])
+            elif isinstance(column_type, DateTime) and isinstance(value, str):
+                coerced[field] = datetime.fromisoformat(value.replace("Z", "+00:00"))
+            elif isinstance(column_type, Numeric) and isinstance(value, (str, int, float)) and not isinstance(value, bool):
+                try:
+                    coerced[field] = Decimal(str(value))
+                except InvalidOperation:
+                    coerced[field] = value
+            elif isinstance(column_type, Boolean) and isinstance(value, str):
+                coerced[field] = value.lower() == "true"
+            else:
+                coerced[field] = value
+        return coerced
+
     async def get(self, db: AsyncSession, user: User, item_id: Any) -> Any:
         identifier = coerce_identifier(item_id, self.model.__name__)
         stmt = tenant_scoped(select(self.model), self.model, user).where(
@@ -156,6 +182,7 @@ class CRUDService:
             data["tenant_id"] = user.tenant_id
         if hasattr(self.model, "created_by_id") and "created_by_id" not in data:
             data["created_by_id"] = user.id
+        data = self.coerce_write_values(data)
         if self.before_write:
             data = self.before_write(data)
         number = None
@@ -191,6 +218,7 @@ class CRUDService:
         if self.immutable:
             raise ForbiddenError(f"{self.model.__name__} records are immutable")
         obj = await self.get(db, user, item_id)
+        data = self.coerce_write_values(data)
         if self.before_write:
             data = self.before_write(data)
         for field, value in data.items():

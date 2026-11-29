@@ -44,7 +44,15 @@ MODULE_RESOURCES: dict[str, list[str]] = {
         "webhook",
         "financeaudit",
     ],
-    "hr": ["department", "employee", "attendance", "leaverequest", "payrollrun", "payslip"],
+    "hr": [
+        "department", "employee", "attendance", "leaverequest", "payrollrun", "payslip",
+        "salarycomponent", "salarystructure", "taxdeclaration", "employeedocument",
+        "attendancepunch", "attendanceexception", "leavepolicy", "leavebalance",
+        "leaveledger", "statutoryruleset", "statutoryrule", "payrolladjustment",
+        "statutorychallan", "compliance", "requisition", "jobposting", "candidate",
+        "application", "pipelinestage", "interview", "offer", "recruitmentactivity",
+        "aisignal", "outbox",
+    ],
     "pos": ["session", "sale"],
     "projects": [
         "project",
@@ -212,6 +220,23 @@ EXTRA_PERMISSIONS: dict[str, tuple[str, str, str]] = {
     "projects.change.read": ("projects", "read", "Read project change requests"),
     "projects.status.read": ("projects", "read", "Read project status updates"),
     "projects.import.read": ("projects", "read", "Read project import batches"),
+    "hr.attendance.import": ("hr", "import", "Import attendance punches from devices"),
+    "hr.attendance.reconcile": ("hr", "reconcile", "Reconcile attendance punches into daily summaries"),
+    "hr.payroll.generate": ("hr", "generate", "Generate payroll preview runs"),
+    "hr.payroll.read": ("hr", "read", "Read payroll reports and variance"),
+    "hr.payroll.finalize": ("hr", "finalize", "Finalize payroll runs and post journals"),
+    "hr.payroll.pay": ("hr", "pay", "Mark payroll and payslips as paid"),
+    "hr.compliance.read": ("hr", "read", "Read statutory compliance reports"),
+    "hr.compliance.submit": ("hr", "submit", "Record statutory report submissions"),
+    "hr.statutory.manage": ("hr", "manage", "Manage effective-dated statutory rule sets"),
+    "hr.recruitment.approve": ("hr", "approve", "Approve requisitions and offers"),
+    "hr.ai.signal.read": ("hr", "read", "Read reviewed HR AI signals"),
+    "hr.ai.signal.review": ("hr", "review", "Review HR AI signals"),
+    "hr.payslip.self": ("hr", "read", "Read own payslips"),
+    "hr.employee.salary.read": ("hr", "read", "Read employee salary fields"),
+    "hr.employee.sensitive.read": ("hr", "read", "Read employee statutory and bank identifiers"),
+    "hr.outbox.dispatch": ("hr", "dispatch", "Dispatch HR outbox events"),
+    "hr.outbox.retry": ("hr", "retry", "Retry failed HR outbox events"),
 }
 
 
@@ -258,6 +283,13 @@ def role_templates() -> dict[str, dict]:
         "projects.finance.read",
         "hr.payrollrun.read",
         "hr.payslip.read",
+        "hr.payroll.read",
+        "hr.compliance.read",
+        "hr.ai.signal.read",
+        "hr.candidate.read",
+        "hr.application.read",
+        "hr.employee.salary.read",
+        "hr.employee.sensitive.read",
         "system.audit.read",
     }
     hr_reads = {
@@ -265,6 +297,8 @@ def role_templates() -> dict[str, dict]:
         "hr.leaverequest.read",
         "hr.attendance.read",
         "hr.department.read",
+        "hr.leavebalance.read",
+        "hr.payslip.self",
     }
     pmo = (projects - {"projects.billing.post"}) | common | hr_reads | {
         "finance.report.read",
@@ -308,6 +342,8 @@ def role_templates() -> dict[str, dict]:
         "settings.setting.read", "settings.setting.update",
         "settings.sequence.read", "settings.sequence.manual",
         "settings.change.approve", "settings.secret.manage",
+        "hr.payrollrun.read", "hr.payslip.read", "hr.payroll.read",
+        "hr.compliance.read", "hr.statutoryruleset.read", "hr.statutoryrule.read",
     }
     hr_role = hr | common | {
         "projects.resource.read",
@@ -324,7 +360,7 @@ def role_templates() -> dict[str, dict]:
         "projects.comment.read", "projects.comment.create", "projects.comment.update",
         "projects.statusupdate.read", "projects.attachment.read", "projects.attachment.create",
         "projects.approval.read", "projects.ai.read",
-    } | common
+    } | common | hr_reads
     guest = {
         "projects.project.read",
         "projects.milestone.read",

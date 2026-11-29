@@ -66,6 +66,11 @@ PAYROLL_LIABILITIES = {
     "esi": ("2220", "employee state insurance payable"),
     "tds": ("2230", "payroll TDS payable"),
     "net": ("2240", "net salaries payable"),
+    "professional_tax": ("2250", "professional tax payable"),
+    "employer_pf": ("2260", "employer provident fund payable"),
+    "employer_esi": ("2270", "employer ESI payable"),
+    "gratuity": ("2280", "gratuity payable"),
+    "bonus": ("2290", "bonus payable"),
 }
 GST_STATE_CODES = frozenset(
     {
@@ -1371,6 +1376,11 @@ async def post_payroll_journal(
     esi: Decimal,
     tds: Decimal,
     net: Decimal,
+    professional_tax: Decimal = Decimal("0"),
+    employer_pf: Decimal = Decimal("0"),
+    employer_esi: Decimal = Decimal("0"),
+    gratuity: Decimal = Decimal("0"),
+    bonus: Decimal = Decimal("0"),
 ) -> JournalEntry:
     """Accrue payroll expense and employee deductions to their payable accounts."""
     if payroll_run.tenant_id != user.tenant_id and not user.is_superuser:
@@ -1380,8 +1390,20 @@ async def post_payroll_journal(
         if entry is None:
             raise ValidationError("Payroll run has a missing journal link")
         return entry
-    amounts = {"pf": pf, "esi": esi, "tds": tds, "net": net}
-    all_amounts = [gross, *amounts.values()]
+    amounts = {
+        "pf": pf,
+        "esi": esi,
+        "tds": tds,
+        "professional_tax": professional_tax,
+        "net": net,
+    }
+    employer_amounts = {
+        "employer_pf": employer_pf,
+        "employer_esi": employer_esi,
+        "gratuity": gratuity,
+        "bonus": bonus,
+    }
+    all_amounts = [gross, *amounts.values(), *employer_amounts.values()]
     if any(
         not amount.is_finite()
         or amount < 0
@@ -1393,7 +1415,7 @@ async def post_payroll_journal(
     if gross <= 0:
         raise ValidationError("Payroll totals must contain positive gross and non-negative payables")
     if sum(amounts.values(), Decimal("0")) != gross:
-        raise ValidationError("Payroll gross must equal net pay plus all deductions")
+        raise ValidationError("Payroll gross must equal net pay plus all employee deductions")
     await ensure_period_open(db, payroll_run.tenant_id, entry_date)
 
     salary_account = await _require_account(
@@ -1401,9 +1423,10 @@ async def post_payroll_journal(
     )
     if salary_account.account_type != "expense":
         raise ValidationError("Salaries account (5200) must be an expense account")
+    payable_amounts = {**amounts, **employer_amounts}
     accounts = {}
     for key, (code, label) in PAYROLL_LIABILITIES.items():
-        if amounts[key] == 0:
+        if payable_amounts[key] == 0:
             continue
         account = await _require_account(db, payroll_run.tenant_id, code, label)
         if account.account_type != "liability":
@@ -1449,7 +1472,21 @@ async def post_payroll_journal(
             credit=Decimal("0"),
         )
     ]
-    for key, amount in amounts.items():
+    for key, amount in employer_amounts.items():
+        if amount == 0:
+            continue
+        lines.append(
+            JournalLine(
+                tenant_id=payroll_run.tenant_id,
+                created_by_id=user.id,
+                journal_entry_id=entry.id,
+                account_id=salary_account.id,
+                description=f"Employer {key.replace('_', ' ')} expense for {payroll_run.period}",
+                debit=amount,
+                credit=Decimal("0"),
+            )
+        )
+    for key, amount in payable_amounts.items():
         if amount == 0:
             continue
         lines.append(
@@ -1458,13 +1495,93 @@ async def post_payroll_journal(
                 created_by_id=user.id,
                 journal_entry_id=entry.id,
                 account_id=accounts[key].id,
-                description=f"{key.upper()} payable" if key != "net" else "Net salaries payable",
+                description=(
+                    "Net salaries payable" if key == "net" else f"{key.replace('_', ' ').title()} payable"
+                ),
                 debit=Decimal("0"),
                 credit=amount,
             )
         )
     db.add_all(lines)
     payroll_run.journal_entry_id = entry.id
+    await db.flush()
+    return entry
+
+
+async def post_payroll_payment_journal(
+    db: AsyncSession,
+    user: User,
+    payroll_run,
+    *,
+    entry_date: date,
+    amount: Decimal,
+    payment_reference: str,
+) -> JournalEntry:
+    if payroll_run.tenant_id != user.tenant_id and not user.is_superuser:
+        raise ValidationError("Payroll run belongs to a different tenant")
+    idempotency_key = f"payroll_run:{payroll_run.id}:pay:{payment_reference}"
+    existing = await db.scalar(
+        select(JournalEntry).where(
+            JournalEntry.tenant_id == payroll_run.tenant_id,
+            JournalEntry.idempotency_key == idempotency_key,
+        )
+    )
+    if existing is not None:
+        return existing
+    if not amount.is_finite() or amount <= 0 or amount != amount.quantize(Decimal("0.01")):
+        raise ValidationError("Payroll payment amount is invalid")
+    await ensure_period_open(db, payroll_run.tenant_id, entry_date)
+    net_account = await _require_account(db, payroll_run.tenant_id, "2240", "net salaries payable")
+    cash_account = await _require_account(db, payroll_run.tenant_id, CASH, "cash")
+    number = await document_number(
+        db,
+        key="journal_entry",
+        prefix="JE",
+        tenant_id=payroll_run.tenant_id,
+        on_date=entry_date,
+        user=user,
+    )
+    entry = JournalEntry(
+        tenant_id=payroll_run.tenant_id,
+        created_by_id=user.id,
+        entry_number=number,
+        entry_date=entry_date,
+        reference=f"PAYROLL-PAYMENT:{payroll_run.period}:{payment_reference}",
+        memo=f"Payroll payment for {payroll_run.period}",
+        status="posted",
+        posted_by_id=user.id,
+        posted_at=datetime.now(timezone.utc),
+        source_module="hr",
+        source_document_type="payroll_payment",
+        source_document_id=payroll_run.id,
+        idempotency_key=idempotency_key,
+    )
+    db.add(entry)
+    await db.flush()
+    await commit_number(db, number, document_type="JournalEntry", document_id=entry.id, user=user)
+    db.add_all(
+        [
+            JournalLine(
+                tenant_id=payroll_run.tenant_id,
+                created_by_id=user.id,
+                journal_entry_id=entry.id,
+                account_id=net_account.id,
+                description=f"Net salary payment for {payroll_run.period}",
+                debit=amount,
+                credit=Decimal("0"),
+            ),
+            JournalLine(
+                tenant_id=payroll_run.tenant_id,
+                created_by_id=user.id,
+                journal_entry_id=entry.id,
+                account_id=cash_account.id,
+                description=f"Net salary bank payment {payment_reference}",
+                debit=Decimal("0"),
+                credit=amount,
+            ),
+        ]
+    )
+    payroll_run.payment_batch_id = payment_reference
     await db.flush()
     return entry
 

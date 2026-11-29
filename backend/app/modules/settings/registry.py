@@ -420,6 +420,28 @@ DESCRIPTORS: tuple[SettingDescriptor, ...] = (
         label="Professional tax state",
         critical=True,
     ),
+    _d(
+        key="hr.essl.device_base_url",
+        type="string",
+        default="",
+        module="hr",
+        label="ESSL device base URL",
+        help="Base URL for the ESSL GetAttendanceBetweenDates API.",
+        scopes=("tenant",),
+        critical=True,
+    ),
+    _d(
+        key="hr.essl.app_key",
+        type="secret",
+        default="",
+        module="hr",
+        label="ESSL AppKey",
+        help="Encrypted ESSL AppKey; never logged or returned by the API.",
+        scopes=("tenant",),
+        critical=True,
+        data_impact="dpdp",
+        is_secret=True,
+    ),
     # --------------------------------------------------------------- pos
     _d(
         key="pos.offline.block_size",

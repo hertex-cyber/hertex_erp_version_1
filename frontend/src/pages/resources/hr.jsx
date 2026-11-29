@@ -1,4 +1,4 @@
-import { CalendarCheck, CalendarDays, BadgeCheck, UserRound, Wallet } from 'lucide-react'
+import { CalendarCheck, CalendarDays, BadgeCheck, ClipboardList, UserRound, Wallet } from 'lucide-react'
 import ResourcePage from '../../components/ResourcePage'
 import { api, apiErrorMessage } from '../../lib/api'
 import { Money, Primary, Qty, Ref, Status, TypeBadge } from '../../components/cells'
@@ -168,46 +168,92 @@ export function LeavePage() {
 export function PayrollPage() {
   const can = useAuth((state) => state.can)
 
-  const process = async (row, { reload }) => {
+  const action = async (row, step, title, { reload }) => {
     try {
-      await api.post(`/hr/payroll-runs/${row.id}/process`)
-      toast.success('Payroll processed', `Payslips were generated for ${row.period}.`)
+      await api.post(`/hr/payroll-runs/${row.id}/${step}`)
+      toast.success(title, `${row.period} is now ${title.toLowerCase()}.`)
       reload()
     } catch (error) {
-      toast.error('Could not process payroll', apiErrorMessage(error))
+      toast.error(`Could not ${step} payroll`, apiErrorMessage(error))
     }
   }
 
   return (
     <ResourcePage
       eyebrow="People"
-      title="Payroll"
-      description="Monthly payroll runs with ledger accruals. PF, ESI and TDS formulas are provisional; validate statutory rules before live payroll."
+      title="Statutory payroll"
+      description="Generate, review, finalize and pay monthly payroll. PF, ESI, TDS and PT come from effective-dated statutory rules and post to Finance."
       endpoint="/hr/payroll-runs"
       permission="hr.payrollrun"
       createLabel="New payroll run"
       canEdit={false}
-      filters={[{ name: 'status', label: 'All statuses', options: ['draft', 'processed'] }]}
+      filters={[{ name: 'status', label: 'All statuses', options: ['draft', 'generating', 'review', 'processed', 'paid', 'closed'] }]}
       emptyIcon={Wallet}
       columns={[
-        { key: 'period', label: 'Period', render: (row) => <Primary title={row.period} subtitle={row.status === 'processed' ? dateLabel(row.processed_at) : 'Not processed'} /> },
+        { key: 'period', label: 'Period', render: (row) => <Primary title={row.period} subtitle={row.number || 'Not numbered'} /> },
         { key: 'status', label: 'Status', render: (row) => <Status value={row.status} /> },
+        { key: 'employee_count', label: 'Employees', align: 'right', render: (row) => <Qty value={row.employee_count} /> },
         { key: 'total_gross', label: 'Gross', align: 'right', render: (row) => <Money value={row.total_gross} /> },
         { key: 'total_deductions', label: 'Deductions', align: 'right', render: (row) => <Money value={row.total_deductions} /> },
         { key: 'total_net', label: 'Net pay', align: 'right', render: (row) => <Money value={row.total_net} /> },
         { key: 'journal_entry_id', label: 'Ledger', render: (row) => row.journal_entry_id ? <span className="font-mono text-xs" title={row.journal_entry_id}>{row.journal_entry_id.slice(0, 8)}</span> : <TypeBadge value="not posted" /> },
       ]}
       rowActions={[
-        {
-          label: 'Process payroll',
-          icon: BadgeCheck,
-          tone: 'positive',
-          show: (row) => can('hr.payrollrun.update') && row.status === 'draft',
-          onClick: process,
-        },
+        { label: 'Generate', icon: BadgeCheck, show: (row) => can('hr.payroll.generate') && row.status === 'draft', onClick: (row, ctx) => action(row, 'generate', 'Generated', ctx) },
+        { label: 'Review', icon: BadgeCheck, show: (row) => can('hr.payroll.generate') && row.status === 'generating', onClick: (row, ctx) => action(row, 'review', 'Reviewed', ctx) },
+        { label: 'Finalize', icon: BadgeCheck, tone: 'positive', show: (row) => can('hr.payroll.finalize') && row.status === 'review', onClick: (row, ctx) => action(row, 'finalize', 'Finalized', ctx) },
+        { label: 'Pay', icon: Wallet, tone: 'positive', show: (row) => can('hr.payroll.pay') && row.status === 'processed', onClick: (row, ctx) => action(row, 'pay', 'Paid', ctx) },
+        { label: 'Close', icon: ClipboardList, show: (row) => can('hr.payroll.finalize') && row.status === 'processed', onClick: (row, ctx) => action(row, 'close', 'Closed', ctx) },
       ]}
       fields={[
         { name: 'period', label: 'Period (YYYY-MM)', required: true, placeholder: '2026-11' },
+      ]}
+    />
+  )
+}
+
+export function RecruitmentPage() {
+  const can = useAuth((state) => state.can)
+
+  const action = async (row, step, title, { reload }) => {
+    try {
+      const body = step === 'decision' ? {} : undefined
+      const config = step === 'decision' ? { params: { approve: 'true' } } : undefined
+      await api.post(`/hr/requisitions/${row.id}/${step}`, body, config)
+      toast.success(title, `${row.role_title} is now ${title.toLowerCase()}.`)
+      reload()
+    } catch (error) {
+      toast.error(`Could not ${step} requisition`, apiErrorMessage(error))
+    }
+  }
+
+  return (
+    <ResourcePage
+      eyebrow="People"
+      title="Hiring pipeline"
+      description="Approve requisitions, publish roles and move candidates from application to onboarding."
+      endpoint="/hr/recruitment/requisitions"
+      permission="hr.recruitment"
+      createLabel="New requisition"
+      filters={[{ name: 'status', label: 'All statuses', options: ['draft', 'approval_pending', 'approved', 'published', 'closed'] }]}
+      emptyIcon={ClipboardList}
+      columns={[
+        { key: 'role_title', label: 'Role', render: (row) => <Primary title={row.role_title} subtitle={row.number || 'Unnumbered'} /> },
+        { key: 'headcount', label: 'Headcount', align: 'right', render: (row) => <Qty value={row.headcount} /> },
+        { key: 'status', label: 'Status', render: (row) => <Status value={row.status} /> },
+        { key: 'created_at', label: 'Created', render: (row) => dateLabel(row.created_at) },
+      ]}
+      rowActions={[
+        { label: 'Submit', icon: ClipboardList, show: (row) => can('hr.recruitment.update') && row.status === 'draft', onClick: (row, ctx) => action(row, 'submit', 'Submitted', ctx) },
+        { label: 'Approve', icon: BadgeCheck, tone: 'positive', show: (row) => can('hr.recruitment.approve') && row.status === 'approval_pending', onClick: (row, ctx) => action(row, 'decision', 'Approved', ctx) },
+        { label: 'Publish', icon: BadgeCheck, show: (row) => can('hr.recruitment.update') && row.status === 'approved', onClick: (row, ctx) => action(row, 'publish', 'Published', ctx) },
+      ]}
+      fields={[
+        { name: 'role_title', label: 'Role title', required: true },
+        { name: 'headcount', label: 'Headcount', type: 'number', default: 1, required: true },
+        { name: 'status', label: 'Status', type: 'select', options: ['draft'], default: 'draft' },
+        { name: 'budget_amount', label: 'Budget', type: 'number' },
+        { name: 'reason', label: 'Reason', type: 'textarea', colSpan: 2 },
       ]}
     />
   )

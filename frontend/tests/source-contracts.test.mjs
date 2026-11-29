@@ -48,3 +48,21 @@ test('project money surfaces use restricted currency-aware formatting', () => {
   assert.match(source, /currency=\{row\.currency \?\? row\.project_currency\} restricted/)
   assert.match(read('../src/components/cells.jsx'), /money\(value, \{ precise, currency, restricted \}\)/)
 })
+
+test('statutory payroll and hiring screens are routed and navigable', () => {
+  const app = read('../src/App.jsx')
+  const nav = read('../src/lib/nav.js')
+  assert.match(app, /path="\/hr\/payroll"/)
+  assert.match(app, /path="\/hr\/recruitment"/)
+  assert.match(nav, /to: '\/hr\/payroll', icon: Wallet, permission: 'hr\.payrollrun\.read'/)
+  assert.match(nav, /to: '\/hr\/recruitment', icon: BriefcaseBusiness, permission: 'hr\.recruitment\.read'/)
+})
+
+test('HR workflow screens call the canonical lifecycle endpoints', () => {
+  const source = read('../src/pages/resources/hr.jsx')
+  assert.ok(source.includes('/hr/payroll-runs/${row.id}/${step}'))
+  assert.ok(source.includes('/hr/requisitions/${row.id}/${step}'))
+  for (const step of ['generate', 'review', 'finalize', 'pay', 'close', 'submit', 'decision', 'publish']) {
+    assert.ok(source.includes(`'${step}'`), `missing workflow step: ${step}`)
+  }
+})

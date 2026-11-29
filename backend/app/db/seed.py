@@ -21,7 +21,15 @@ from app.db.session import AsyncSessionLocal, engine
 from app.modules.crm.models import Company, Contact, Deal, Lead, Stage
 from app.modules.crm.service import rescore_lead, seed_default_pipeline
 from app.modules.finance.models import Account, Invoice, Payment
-from app.modules.hr.models import Department, Employee
+from app.modules.hr.models import (
+    Department,
+    Employee,
+    LeavePolicy,
+    PipelineStage,
+    SalaryComponent,
+    StatutoryRule,
+    StatutoryRuleSet,
+)
 from app.modules.identity.models import Permission, Role, Tenant, User
 from app.modules.inventory.models import Category, Product, StockMove
 from app.modules.marketing.models import Campaign, Segment
@@ -53,6 +61,9 @@ SEQUENCES = [
     ("sprint", "SPR", 3, "internal", "projects", "SPR/{seq:03}", "never"),
     ("payroll_run", "PRUN", 4, "internal", "hr", "PRUN/{fy}/{seq:04}", "fiscal_year"),
     ("payslip", "PSL", 5, "internal", "hr", "PSL/{fy}/{seq:05}", "fiscal_year"),
+    ("hr_requisition", "REQ", 4, "internal", "hr", "REQ/{fy}/{seq:04}", "fiscal_year"),
+    ("hr_offer", "OFF", 4, "internal", "hr", "OFF/{fy}/{seq:04}", "fiscal_year"),
+    ("hr_challan", "CHL", 5, "internal", "hr", "CHL/{fy}/{seq:05}", "fiscal_year"),
     ("e_waybill", "EWB", 5, "internal", "finance", "EWB/{fy}/{seq:05}", "fiscal_year"),
     ("asset_impairment", "IMP", 5, "internal", "finance", "IMP/{fy}/{seq:05}", "fiscal_year"),
     ("asset_write_off", "WO", 5, "internal", "finance", "WO/{fy}/{seq:05}", "fiscal_year"),
@@ -339,6 +350,11 @@ async def seed_demo(db, tenant: Tenant, admin: User) -> None:
         Account(code="2220", name="Employee State Insurance Payable", account_type="liability", **common),
         Account(code="2230", name="Payroll TDS Payable", account_type="liability", **common),
         Account(code="2240", name="Net Salaries Payable", account_type="liability", **common),
+        Account(code="2250", name="Professional Tax Payable", account_type="liability", **common),
+        Account(code="2260", name="Employer Provident Fund Payable", account_type="liability", **common),
+        Account(code="2270", name="Employer ESI Payable", account_type="liability", **common),
+        Account(code="2280", name="Gratuity Payable", account_type="liability", **common),
+        Account(code="2290", name="Bonus Payable", account_type="liability", **common),
     ]
     db.add_all(accounts)
     await db.flush()
@@ -429,6 +445,71 @@ async def seed_demo(db, tenant: Tenant, admin: User) -> None:
         [
             Employee(employee_code="EMP-001", first_name="Ananya", last_name="Sharma", email="ananya@hertex.dev", designation="Operations Lead", department_id=department.id, date_of_joining=today - timedelta(days=400), salary=Decimal("85000"), **common),
             Employee(employee_code="EMP-002", first_name="Vikram", last_name="Iyer", email="vikram@hertex.dev", designation="Sales Manager", department_id=department.id, date_of_joining=today - timedelta(days=210), salary=Decimal("95000"), **common),
+        ]
+    )
+    await db.flush()
+
+    db.add_all(
+        [
+            SalaryComponent(code="basic", name="Basic", type="earning", taxable=True, **common),
+            SalaryComponent(code="hra", name="House Rent Allowance", type="earning", taxable=True, **common),
+            SalaryComponent(code="special_allowance", name="Special Allowance", type="earning", taxable=True, **common),
+            SalaryComponent(code="overtime", name="Overtime", type="earning", taxable=True, **common),
+            SalaryComponent(code="pf_employee", name="Employee PF", type="employee_deduction", statutory_flag="pf", taxable=False, **common),
+            SalaryComponent(code="esi_employee", name="Employee ESI", type="employee_deduction", statutory_flag="esi", taxable=False, **common),
+            SalaryComponent(code="tds", name="TDS", type="employee_deduction", statutory_flag="tds", taxable=False, **common),
+            SalaryComponent(code="professional_tax", name="Professional Tax", type="employee_deduction", statutory_flag="pt", taxable=False, **common),
+            SalaryComponent(code="employer_pf_epf", name="Employer EPF", type="employer_contribution", statutory_flag="pf", taxable=False, **common),
+            SalaryComponent(code="employer_pf_eps", name="Employer EPS", type="employer_contribution", statutory_flag="pf", taxable=False, **common),
+            SalaryComponent(code="employer_esi", name="Employer ESI", type="employer_contribution", statutory_flag="esi", taxable=False, **common),
+            SalaryComponent(code="gratuity", name="Gratuity", type="employer_contribution", statutory_flag="gratuity", taxable=False, **common),
+            SalaryComponent(code="bonus", name="Bonus", type="employer_contribution", statutory_flag="bonus", taxable=False, **common),
+        ]
+    )
+    db.add_all(
+        [
+            LeavePolicy(code="casual", leave_type="casual", applicable_from=today.replace(month=1, day=1), accrual_method="monthly", accrual_rate=Decimal("1.00"), max_days=Decimal("12"), carry_forward_limit=Decimal("3"), status="active", **common),
+            LeavePolicy(code="sick", leave_type="sick", applicable_from=today.replace(month=1, day=1), accrual_method="monthly", accrual_rate=Decimal("0.50"), max_days=Decimal("10"), carry_forward_limit=Decimal("0"), status="active", **common),
+            LeavePolicy(code="earned", leave_type="earned", applicable_from=today.replace(month=1, day=1), accrual_method="monthly", accrual_rate=Decimal("1.25"), max_days=Decimal("15"), carry_forward_limit=Decimal("10"), status="active", **common),
+            LeavePolicy(code="unpaid", leave_type="unpaid", applicable_from=today.replace(month=1, day=1), accrual_method="none", accrual_rate=Decimal("0"), max_days=Decimal("0"), carry_forward_limit=Decimal("0"), status="active", **common),
+        ]
+    )
+    db.add_all(
+        [
+            PipelineStage(code="sourced", name="Sourced", stage_order=10, status="active", **common),
+            PipelineStage(code="applied", name="Applied", stage_order=20, status="active", **common),
+            PipelineStage(code="screening", name="Screening", stage_order=30, status="active", **common),
+            PipelineStage(code="interview", name="Interview", stage_order=40, status="active", **common),
+            PipelineStage(code="offer", name="Offer", stage_order=50, status="active", **common),
+            PipelineStage(code="accepted", name="Accepted", stage_order=60, status="active", **common),
+        ]
+    )
+    financial_year = f"{today.year}-{str(today.year + 1)[-2:]}"
+    rule_set = StatutoryRuleSet(
+        code=f"IN-{financial_year}",
+        financial_year=financial_year,
+        effective_from=today.replace(month=4, day=1) if today.month >= 4 else today.replace(year=today.year - 1, month=4, day=1),
+        state_code="KA",
+        status="draft",
+        compliance_reviewer="Pending legal sign-off",
+        source_urls_json={
+            "pf": "https://www.epfo.gov.in/notices/wage-ceiling-circular-28-09-2026/",
+            "esi": "https://esic.gov.in/contribution",
+            "tds": "https://www.incometax.gov.in/iec/foportal/help/individual/return-applicable-1",
+        },
+        **common,
+    )
+    db.add(rule_set)
+    await db.flush()
+    db.add_all(
+        [
+            StatutoryRule(rule_set_id=rule_set.id, rule_key="pf", rule_value_json={"employee_rate": "0.12", "employer_rate": "0.12", "wage_ceiling": "25000", "epf_share": "0.0833", "eps_share": "0.0367", "eps_ceiling": "15000", "verification": "UNVERIFIED"}, effective_from=rule_set.effective_from, priority=10, status="draft", **common),
+            StatutoryRule(rule_set_id=rule_set.id, rule_key="esi", rule_value_json={"employee_rate": "0.0075", "employer_rate": "0.0325", "wage_ceiling": "21000", "daily_wage_exemption": "176", "verification": "UNVERIFIED"}, effective_from=rule_set.effective_from, priority=10, status="draft", **common),
+            StatutoryRule(rule_set_id=rule_set.id, rule_key="tds", rule_value_json={"new_regime": True, "rebate_limit": "1200000", "rebate_amount": "60000", "cess_rate": "0.04", "verification": "UNVERIFIED"}, effective_from=rule_set.effective_from, priority=10, status="draft", **common),
+            StatutoryRule(rule_set_id=rule_set.id, rule_key="professional_tax", rule_value_json={"states": {}, "annual_cap": "2500", "verification": "UNVERIFIED"}, effective_from=rule_set.effective_from, priority=10, status="draft", **common),
+            StatutoryRule(rule_set_id=rule_set.id, rule_key="gratuity", rule_value_json={"days_per_year": "15", "min_completed_months": 6, "verification": "UNVERIFIED"}, effective_from=rule_set.effective_from, priority=10, status="draft", **common),
+            StatutoryRule(rule_set_id=rule_set.id, rule_key="bonus", rule_value_json={"active": False, "min_rate": "0", "max_rate": "0", "verification": "UNVERIFIED"}, effective_from=rule_set.effective_from, priority=10, status="draft", **common),
+            StatutoryRule(rule_set_id=rule_set.id, rule_key="rounding", rule_value_json={"mode": "half_up", "places": 2}, effective_from=rule_set.effective_from, priority=10, status="draft", **common),
         ]
     )
 
