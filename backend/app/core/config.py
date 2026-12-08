@@ -1,6 +1,6 @@
 from functools import lru_cache
 
-from pydantic import field_validator
+from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -24,6 +24,8 @@ class Settings(BaseSettings):
     PASSWORD_RESET_EXPIRE_MINUTES: int = 30
 
     CORS_ORIGINS: str = "http://localhost:5173,http://127.0.0.1:5173"
+
+    COOKIE_SAME_SITE: str = "lax"
 
     REDIS_URL: str = "redis://localhost:6379/0"
 
@@ -131,6 +133,12 @@ class Settings(BaseSettings):
     @property
     def cors_origins(self) -> list[str]:
         return [origin.strip() for origin in self.CORS_ORIGINS.split(",") if origin.strip()]
+
+    @model_validator(mode="after")
+    def _validate_cookie_same_site(self) -> "Settings":
+        if self.COOKIE_SAME_SITE == "none" and not self.cookie_secure:
+            raise ValueError("COOKIE_SAME_SITE=none requires cookie_secure=True (set ENVIRONMENT=production)")
+        return self
 
     @property
     def sync_database_url(self) -> str:
