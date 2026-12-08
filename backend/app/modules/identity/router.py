@@ -112,7 +112,7 @@ def _set_auth_cookies(response: Response, refresh_token: str, csrf_token: str) -
         max_age=settings.REFRESH_TOKEN_EXPIRE_DAYS * 86400,
         httponly=True,
         secure=settings.cookie_secure,
-        samesite=settings.cookie_same_site,
+        samesite=settings.COOKIE_SAME_SITE,
         path="/",
     )
     response.set_cookie(
@@ -121,7 +121,7 @@ def _set_auth_cookies(response: Response, refresh_token: str, csrf_token: str) -
         max_age=settings.REFRESH_TOKEN_EXPIRE_DAYS * 86400,
         httponly=False,
         secure=settings.cookie_secure,
-        samesite=settings.cookie_same_site,
+        samesite=settings.COOKIE_SAME_SITE,
         path="/",
     )
 
