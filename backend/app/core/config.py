@@ -23,7 +23,7 @@ class Settings(BaseSettings):
     MFA_CHALLENGE_EXPIRE_MINUTES: int = 5
     PASSWORD_RESET_EXPIRE_MINUTES: int = 30
 
-    CORS_ORIGINS: str = "http://localhost:5173,http://127.0.0.1:5173,https://erp.hertex.in"
+    CORS_ORIGINS: str = "http://localhost:5173,http://127.0.0.1:5173,https://erp.hertex.in,https://opulent-space-doodle-4qq7w954xv4qcj9v9-5173.app.github.dev"
 
     COOKIE_SAME_SITE: str = "none"
 
