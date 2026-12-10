@@ -189,7 +189,13 @@ def _drop_table(table_name: str, **kw) -> None:
 def _add_backfilled_column(table_name: str, column: sa.Column, default: str) -> None:
     if not _offline() and column.name in _column_names(table_name):
         return
-    column.server_default = sa.text(default)
+    column = sa.Column(
+        column.name,
+        column.type,
+        nullable=column.nullable,
+        server_default=sa.text(default),
+        comment=column.comment,
+    )
     op.add_column(table_name, column)
     op.alter_column(table_name, column.name, server_default=None)
 
