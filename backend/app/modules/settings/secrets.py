@@ -123,7 +123,7 @@ class SecretsService:
             module="settings",
             entity="SettingSecret",
             entity_id=row.id,
-            changes={"key": key, "value": "__redacted__", "window_hours": window_hours},
+            changes={"resource": key, "value": "__redacted__", "window_hours": window_hours},
             request=None,
         )
         await db.commit()
