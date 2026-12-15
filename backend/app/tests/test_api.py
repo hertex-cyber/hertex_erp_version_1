@@ -528,3 +528,81 @@ async def test_pos_checkout_idempotency_keys_are_isolated_by_tenant():
         await db.delete(sale_b)
         await db.delete(tenant_b)
         await db.commit()
+
+
+@pytest.mark.asyncio
+async def test_pos_card_tender_posts_to_mapped_bank_gl_account(client, auth):
+    from app.db.session import AsyncSessionLocal
+    from app.modules.finance.models import Account, BankAccount
+
+    async with AsyncSessionLocal() as db:
+        user = await db.scalar(select(__import__("app.modules.identity.models", fromlist=["User"]).User).where(
+            __import__("app.modules.identity.models", fromlist=["User"]).User.email == "admin@hertex.dev"
+        ))
+        assert user is not None and user.tenant_id is not None
+        marker = uuid4().hex[:10].upper()
+        bank_ledger = Account(
+            tenant_id=user.tenant_id,
+            created_by_id=user.id,
+            code=f"POSBANK{marker}",
+            name="POS Card Settlement Clearing",
+            account_type="asset",
+        )
+        db.add(bank_ledger)
+        await db.flush()
+        bank = BankAccount(
+            tenant_id=user.tenant_id,
+            created_by_id=user.id,
+            name="POS Card Settlement",
+            bank_name="Test Acquirer Clearing",
+            account_number=f"TEST-{marker}",
+            currency="INR",
+            ledger_account_id=bank_ledger.id,
+        )
+        db.add(bank)
+        await db.commit()
+        bank_id = bank.id
+        ledger_id = bank_ledger.id
+
+    stock_levels = await client.get("/api/v1/inventory/stock-levels", headers=auth)
+    assert stock_levels.status_code == 200, stock_levels.text
+    stocked = [row for row in stock_levels.json() if Decimal(row["on_hand"]) > 0]
+    assert stocked, "The POS tender test requires a seeded product with available stock"
+
+    checkout = await client.post(
+        "/api/v1/pos/checkout",
+        headers=auth,
+        json={
+            "payment_method": "card",
+            "bank_account_id": str(bank_id),
+            "lines": [{"product_id": stocked[0]["product_id"], "quantity": 1}],
+        },
+    )
+    assert checkout.status_code == 201, checkout.text
+    sale = checkout.json()
+
+    invoices = await client.get("/api/v1/finance/invoices", headers=auth, params={"size": 200})
+    invoice = next(
+        row for row in invoices.json()["items"]
+        if row["source_order_id"] == sale["sales_order_id"]
+    )
+    payments = await client.get(
+        "/api/v1/finance/payments", headers=auth, params={"invoice_id": invoice["id"]}
+    )
+    payment = next(row for row in payments.json()["items"] if row["invoice_id"] == invoice["id"])
+    assert payment["method"] == "card"
+    assert payment["bank_account_id"] == str(bank_id)
+
+    journals = await client.get("/api/v1/finance/journal-entries", headers=auth, params={"size": 200})
+    settlement = next(
+        row for row in journals.json()["items"]
+        if row["id"] == payment["journal_entry_id"]
+    )
+    assert settlement["status"] == "posted"
+    bank_debits = [
+        Decimal(line["debit"]) for line in settlement["lines"]
+        if line["account_id"] == str(ledger_id)
+    ]
+    assert sum(bank_debits) == Decimal(payment["amount"])
+    assert sum(Decimal(line["debit"]) for line in settlement["lines"]) == Decimal(payment["amount"])
+    assert sum(Decimal(line["credit"]) for line in settlement["lines"]) == Decimal(payment["amount"])
