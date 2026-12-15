@@ -1,4 +1,5 @@
 from datetime import date
+from decimal import Decimal
 from uuid import UUID, uuid4
 
 import pytest
@@ -144,6 +145,24 @@ async def test_gst_line_snapshots_post_sales_and_vendor_tax(client, auth):
         assert product.status_code == 201, product.text
         product_id = product.json()["id"]
         product_ids.append(product_id)
+
+        async with AsyncSessionLocal() as db:
+            product_row = await db.get(Product, UUID(product_id))
+            assert product_row is not None
+            db.add(
+                StockMove(
+                    tenant_id=product_row.tenant_id,
+                    created_by_id=product_row.created_by_id,
+                    product_id=product_row.id,
+                    movement_type="receipt",
+                    status="posted",
+                    movement_date=date.today(),
+                    quantity=Decimal("10.000"),
+                    unit_cost=Decimal("50.00"),
+                    reason="GST sales test opening stock",
+                )
+            )
+            await db.commit()
 
         unclassified_product = await client.post(
             "/api/v1/inventory/products",
