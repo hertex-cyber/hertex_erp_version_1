@@ -117,6 +117,64 @@ class Settings(BaseSettings):
                 keys[int(version)] = self._derive_key_bytes(str(raw))
         return keys
 
+    @staticmethod
+    def _is_strong_encryption_key(raw: str) -> bool:
+        value = (raw or "").strip()
+        if len(value) == 64:
+            try:
+                return len(bytes.fromhex(value)) == 32
+            except ValueError:
+                return False
+        return len(value.encode("utf-8")) == 32
+
+    def validate_production_security(self) -> None:
+        """Fail closed when production is configured with development/default keys."""
+        if self.ENVIRONMENT.strip().lower() != "production":
+            return
+
+        jwt_secret = self.JWT_SECRET.strip()
+        if jwt_secret == "change-me-to-a-long-random-string" or len(jwt_secret.encode("utf-8")) < 32:
+            raise ValueError("Production requires a unique JWT_SECRET of at least 32 bytes")
+
+        if not self._is_strong_encryption_key(self.SETTINGS_ENCRYPTION_KEY):
+            raise ValueError(
+                "Production requires SETTINGS_ENCRYPTION_KEY as 64 hex characters "
+                "or exactly 32 UTF-8 bytes"
+            )
+        if self.SETTINGS_ENCRYPTION_KEY_VERSION < 1:
+            raise ValueError("SETTINGS_ENCRYPTION_KEY_VERSION must be positive")
+
+        versions = {self.SETTINGS_ENCRYPTION_KEY_VERSION}
+        if self.SETTINGS_ENCRYPTION_KEY_PREVIOUS:
+            previous_version = self.SETTINGS_ENCRYPTION_KEY_VERSION_PREVIOUS
+            if previous_version is None:
+                previous_version = self.SETTINGS_ENCRYPTION_KEY_VERSION - 1
+            if previous_version < 1 or previous_version in versions:
+                raise ValueError("Previous settings encryption key version must be positive and unique")
+            if not self._is_strong_encryption_key(self.SETTINGS_ENCRYPTION_KEY_PREVIOUS):
+                raise ValueError("Previous settings encryption key must contain 32 bytes")
+            versions.add(previous_version)
+
+        if self.SETTINGS_ENCRYPTION_KEY_RING.strip():
+            import json
+
+            try:
+                ring = json.loads(self.SETTINGS_ENCRYPTION_KEY_RING)
+            except json.JSONDecodeError as exc:
+                raise ValueError("SETTINGS_ENCRYPTION_KEY_RING must be valid JSON") from exc
+            if not isinstance(ring, dict):
+                raise ValueError("SETTINGS_ENCRYPTION_KEY_RING must be a JSON object")
+            for raw_version, raw_key in ring.items():
+                try:
+                    version = int(raw_version)
+                except (TypeError, ValueError) as exc:
+                    raise ValueError("Encryption key-ring versions must be integers") from exc
+                if version < 1 or version in versions:
+                    raise ValueError("Encryption key-ring versions must be positive and unique")
+                if not isinstance(raw_key, str) or not self._is_strong_encryption_key(raw_key):
+                    raise ValueError(f"Encryption key version {version} must contain 32 bytes")
+                versions.add(version)
+
     @property
     def cookie_secure(self) -> bool:
         if self.COOKIE_SAME_SITE == "none":
