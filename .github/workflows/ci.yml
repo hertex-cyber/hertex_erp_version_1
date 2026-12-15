@@ -73,6 +73,9 @@ jobs:
           alembic upgrade head
           python -m app.db.seed
           python -m app.db.seed
+      - name: PostgreSQL concurrent stock oversell guard
+        working-directory: backend
+        run: python scripts/test_stock_concurrency.py
       - name: Celery sweep wiring
         working-directory: backend
         run: |
