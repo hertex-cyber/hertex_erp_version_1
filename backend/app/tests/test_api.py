@@ -113,6 +113,22 @@ async def test_pos_checkout_creates_sale(client, auth):
     assert sale["status"] == "completed"
     assert float(sale["total"]) > 0
 
+    invoices = await client.get("/api/v1/finance/invoices", headers=auth, params={"size": 200})
+    assert invoices.status_code == 200, invoices.text
+    invoice = next(row for row in invoices.json()["items"] if row["source_order_id"] == sale["sales_order_id"])
+    assert invoice["status"] == "paid"
+    assert Decimal(invoice["amount_paid"]) == Decimal(invoice["total"])
+    payments = await client.get("/api/v1/finance/payments", headers=auth, params={"invoice_id": invoice["id"]})
+    assert payments.status_code == 200, payments.text
+    payment = next(row for row in payments.json()["items"] if row["invoice_id"] == invoice["id"])
+    assert payment["method"] == "cash"
+    assert payment["journal_entry_id"]
+    journal = await client.get("/api/v1/finance/journal-entries", headers=auth, params={"size": 200})
+    tender_journal = next(row for row in journal.json()["items"] if row["id"] == payment["journal_entry_id"])
+    assert tender_journal["status"] == "posted"
+    assert sum(Decimal(line["debit"]) for line in tender_journal["lines"]) == Decimal(payment["amount"])
+    assert sum(Decimal(line["credit"]) for line in tender_journal["lines"]) == Decimal(payment["amount"])
+
     closed = await client.post(
         f"/api/v1/pos/sessions/{session.json()['id']}/close",
         headers=auth,
