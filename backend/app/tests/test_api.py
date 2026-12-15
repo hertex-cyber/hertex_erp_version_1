@@ -425,3 +425,104 @@ async def test_pos_checkout_request_idempotency_replays_and_rejects_payload_reus
         "/api/v1/pos/checkout", headers=headers, json=changed_payload
     )
     assert mismatch.status_code == 409, mismatch.text
+
+
+@pytest.mark.asyncio
+async def test_pos_checkout_idempotency_record_and_sale_rollback_together(client, auth, monkeypatch):
+    from app.db.session import AsyncSessionLocal
+    from app.modules.finance import service as finance_service
+    from app.modules.pos.models import PosCheckoutRequest, PosSale
+
+    stock_levels = await client.get("/api/v1/inventory/stock-levels", headers=auth)
+    assert stock_levels.status_code == 200, stock_levels.text
+    stocked = [row for row in stock_levels.json() if Decimal(row["on_hand"]) > 0]
+    assert stocked, "Rollback test requires a seeded product with available stock"
+    product_id = stocked[0]["product_id"]
+
+    key = f"pos-rollback-{uuid4().hex}"
+    headers = {**auth, "Idempotency-Key": key}
+    payload = {
+        "session_id": None,
+        "payment_method": "cash",
+        "notes": "rollback test",
+        "lines": [{"product_id": product_id, "quantity": 1}],
+    }
+
+    async def fail_journal(*args, **kwargs):
+        raise RuntimeError("forced failure after idempotency record flush")
+
+    monkeypatch.setattr(finance_service, "post_invoice_journal", fail_journal)
+    with pytest.raises(RuntimeError, match="forced failure"):
+        await client.post("/api/v1/pos/checkout", headers=headers, json=payload)
+
+    async with AsyncSessionLocal() as db:
+        assert await db.scalar(
+            select(PosCheckoutRequest).where(PosCheckoutRequest.idempotency_key == key)
+        ) is None
+        assert await db.scalar(
+            select(PosSale).where(PosSale.notes == "rollback test")
+        ) is None
+
+    monkeypatch.undo()
+    retry = await client.post("/api/v1/pos/checkout", headers=headers, json=payload)
+    assert retry.status_code == 201, retry.text
+
+
+@pytest.mark.asyncio
+async def test_pos_checkout_idempotency_keys_are_isolated_by_tenant():
+    from app.db.session import AsyncSessionLocal
+    from app.modules.identity.models import Tenant
+    from app.modules.pos.models import PosCheckoutRequest, PosSale
+
+    marker = uuid4().hex
+    key = f"tenant-scope-{marker}"
+    async with AsyncSessionLocal() as db:
+        tenant_a = await db.scalar(select(Tenant).where(Tenant.slug == "demo"))
+        assert tenant_a is not None
+        tenant_b = Tenant(name=f"Idempotency tenant {marker}", slug=f"idem-{marker}")
+        db.add(tenant_b)
+        await db.flush()
+
+        sale_a = PosSale(
+            tenant_id=tenant_a.id, sale_number=f"IDEMA-{marker[:12]}",
+            subtotal=Decimal("1"), tax=Decimal("0"), total=Decimal("1"),
+            payment_method="cash", status="completed",
+        )
+        sale_b = PosSale(
+            tenant_id=tenant_b.id, sale_number=f"IDEMB-{marker[:12]}",
+            subtotal=Decimal("1"), tax=Decimal("0"), total=Decimal("1"),
+            payment_method="cash", status="completed",
+        )
+        db.add_all([sale_a, sale_b])
+        await db.flush()
+        request_a = PosCheckoutRequest(
+            tenant_id=tenant_a.id, idempotency_key=key,
+            request_hash="a" * 64, sale_id=sale_a.id,
+        )
+        request_b = PosCheckoutRequest(
+            tenant_id=tenant_b.id, idempotency_key=key,
+            request_hash="b" * 64, sale_id=sale_b.id,
+        )
+        db.add_all([request_a, request_b])
+        await db.flush()
+
+        rows_a = list((await db.scalars(
+            select(PosCheckoutRequest).where(
+                PosCheckoutRequest.tenant_id == tenant_a.id,
+                PosCheckoutRequest.idempotency_key == key,
+            )
+        )).all())
+        rows_b = list((await db.scalars(
+            select(PosCheckoutRequest).where(
+                PosCheckoutRequest.tenant_id == tenant_b.id,
+                PosCheckoutRequest.idempotency_key == key,
+            )
+        )).all())
+        assert len(rows_a) == 1 and rows_a[0].sale_id == sale_a.id
+        assert len(rows_b) == 1 and rows_b[0].sale_id == sale_b.id
+        await db.delete(request_a)
+        await db.delete(request_b)
+        await db.delete(sale_a)
+        await db.delete(sale_b)
+        await db.delete(tenant_b)
+        await db.commit()
