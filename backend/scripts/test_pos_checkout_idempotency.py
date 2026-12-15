@@ -13,9 +13,9 @@ from sqlalchemy import func, select
 import app.db.registry  # noqa: F401
 from app.core.security import create_access_token
 from app.db.session import AsyncSessionLocal
-from app.modules.identity.models import User
 from app.main import create_app
 from app.modules.finance.models import Invoice, JournalEntry, Payment
+from app.modules.identity.models import User
 from app.modules.inventory.models import StockMove
 from app.modules.pos.models import PosCheckoutRequest, PosSale
 from app.modules.sales.models import SalesOrder
