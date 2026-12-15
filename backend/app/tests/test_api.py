@@ -89,9 +89,11 @@ async def test_create_and_search_lead(client, auth):
 
 @pytest.mark.asyncio
 async def test_pos_checkout_creates_sale(client, auth):
-    products = await client.get("/api/v1/inventory/products", headers=auth, params={"size": 1})
-    assert products.status_code == 200
-    product = products.json()["items"][0]
+    stock_levels = await client.get("/api/v1/inventory/stock-levels", headers=auth)
+    assert stock_levels.status_code == 200, stock_levels.text
+    stocked = [row for row in stock_levels.json() if Decimal(row["on_hand"]) > 0]
+    assert stocked, "The idempotency test requires a seeded product with available stock"
+    product_id = stocked[0]["product_id"]
 
     session = await client.post(
         "/api/v1/pos/sessions",
@@ -106,7 +108,7 @@ async def test_pos_checkout_creates_sale(client, auth):
         json={
             "session_id": session.json()["id"],
             "payment_method": "cash",
-            "lines": [{"product_id": product["id"], "quantity": 1}],
+            "lines": [{"product_id": product_id, "quantity": 1}],
         },
     )
     assert checkout.status_code == 201, checkout.text
