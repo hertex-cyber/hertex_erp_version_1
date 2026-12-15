@@ -1,11 +1,13 @@
+import hashlib
+import json
 import math
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Optional
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query, Request
-from sqlalchemy import func, select
+from fastapi import APIRouter, Depends, Header, Query, Request
+from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -18,7 +20,7 @@ from app.core.schemas import Page
 from app.db.session import get_db
 from app.modules.identity.models import User
 from app.modules.inventory.stock_control import lock_products_and_validate_stock
-from app.modules.pos.models import PosSale, PosSaleLine, PosSession
+from app.modules.pos.models import PosCheckoutRequest, PosSale, PosSaleLine, PosSession
 from app.modules.pos.schemas import (
     PosSaleCreate,
     PosSaleRead,
@@ -98,6 +100,9 @@ async def list_sales(
 async def pos_checkout(
     payload: PosSaleCreate,
     request: Request,
+    idempotency_key: Optional[str] = Header(
+        default=None, alias="Idempotency-Key", min_length=16, max_length=120
+    ),
     user: User = Depends(checkout),
     db: AsyncSession = Depends(get_db),
 ):
@@ -115,6 +120,31 @@ async def pos_checkout(
 
     if user.tenant_id is None:
         raise ValidationError("A tenant is required for POS checkout")
+
+    request_hash = hashlib.sha256(
+        json.dumps(payload.model_dump(mode="json"), sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+    if idempotency_key:
+        # PostgreSQL transaction-scoped advisory lock serializes same-tenant/key
+        # requests before checking the durable replay record.
+        if db.bind is not None and db.bind.dialect.name == "postgresql":
+            lock_name = f"{user.tenant_id}:pos_checkout:{idempotency_key}"
+            await db.execute(
+                text("SELECT pg_advisory_xact_lock(hashtextextended(:lock_name, 0))"),
+                {"lock_name": lock_name},
+            )
+        prior_request = await db.scalar(
+            select(PosCheckoutRequest).where(
+                PosCheckoutRequest.tenant_id == user.tenant_id,
+                PosCheckoutRequest.idempotency_key == idempotency_key,
+            )
+        )
+        if prior_request is not None:
+            if prior_request.request_hash != request_hash:
+                raise ConflictError(
+                    "Idempotency key was already used for a different checkout request"
+                )
+            return await _load_sale(db, user, prior_request.sale_id)
 
     if payload.session_id:
         session = await db.scalar(
@@ -294,6 +324,17 @@ async def pos_checkout(
     await commit_number(
         db, sale_allocation, document_type="PosSale", document_id=sale.id, user=user
     )
+    if idempotency_key:
+        db.add(
+            PosCheckoutRequest(
+                tenant_id=user.tenant_id,
+                created_by_id=user.id,
+                idempotency_key=idempotency_key,
+                request_hash=request_hash,
+                sale_id=sale.id,
+            )
+        )
+        await db.flush()
 
     stmt = select(Warehouse).where(Warehouse.is_active.is_(True))
     if not user.is_superuser and user.tenant_id:

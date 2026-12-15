@@ -69,3 +69,25 @@ class PosSaleLine(TenantBaseModel):
     line_total: Mapped[Decimal] = mapped_column(Numeric(14, 2), default=0)
 
     sale: Mapped[PosSale] = relationship(back_populates="lines")
+
+
+class PosCheckoutRequest(TenantBaseModel):
+    """Durable request-level idempotency record for a POS checkout."""
+
+    __tablename__ = "pos_checkout_requests"
+    __table_args__ = (
+        UniqueConstraint(
+            "tenant_id",
+            "idempotency_key",
+            name="uq_pos_checkout_requests_tenant_key",
+        ),
+    )
+
+    idempotency_key: Mapped[str] = mapped_column(String(120), nullable=False)
+    request_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    sale_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey("pos_sales.id", ondelete="RESTRICT"),
+        nullable=False,
+        unique=True,
+    )

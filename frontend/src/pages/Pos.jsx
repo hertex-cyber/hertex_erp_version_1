@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   Banknote,
   Calculator,
@@ -66,6 +66,7 @@ export default function Pos() {
   const [customerId, setCustomerId] = useState('')
   const [payment, setPayment] = useState('cash')
   const [checkingOut, setCheckingOut] = useState(false)
+  const pendingCheckoutRef = useRef(null)
   const [sessionModal, setSessionModal] = useState(false)
   const [sessionForm, setSessionForm] = useState({ terminal_name: 'Main counter', opening_cash: '0' })
   const [closingCash, setClosingCash] = useState('')
@@ -137,7 +138,7 @@ export default function Pos() {
     if (!cart.length) return
     setCheckingOut(true)
     try {
-      const { data } = await api.post('/pos/checkout', {
+      const payload = {
         session_id: openSession?.id ?? null,
         customer_id: customerId || null,
         payment_method: payment,
@@ -146,8 +147,43 @@ export default function Pos() {
           quantity: line.quantity,
           unit_price: line.product.sale_price,
         })),
+      }
+      // Keep the key and exact payload across transient failures and page reloads.
+      // A changed cart/customer/payment gets a fresh key; identical retries replay.
+      const fingerprint = JSON.stringify(payload)
+      const storageKey = 'hertex:pos-checkout-pending'
+      let stored = null
+      try {
+        stored = JSON.parse(sessionStorage.getItem(storageKey) || 'null')
+      } catch {
+        stored = null
+      }
+      let pending = pendingCheckoutRef.current?.fingerprint === fingerprint
+        ? pendingCheckoutRef.current
+        : stored
+      if (!pending || pending.fingerprint !== fingerprint || !pending.key) {
+        pending = {
+          fingerprint,
+          key: globalThis.crypto?.randomUUID?.() ?? `pos-${Date.now()}-${Math.random().toString(16).slice(2)}`,
+        }
+      }
+      pendingCheckoutRef.current = pending
+      try {
+        sessionStorage.setItem(storageKey, JSON.stringify(pending))
+      } catch {
+        // The ref keeps the same key for retries if browser storage is unavailable.
+      }
+      const { data } = await api.post('/pos/checkout', payload, {
+        headers: { 'Idempotency-Key': pending.key },
       })
       toast.success('Sale completed', `${data.sale_number} · ${money(data.total)} collected.`)
+      try {
+        const stored = JSON.parse(sessionStorage.getItem('hertex:pos-checkout-pending') || 'null')
+        if (stored?.key === pending.key) sessionStorage.removeItem('hertex:pos-checkout-pending')
+      } catch {
+        // The sale succeeded; storage cleanup must not turn it into a failed checkout.
+      }
+      if (pendingCheckoutRef.current?.key === pending.key) pendingCheckoutRef.current = null
       setCart([])
       setCustomerId('')
       const salesResponse = await api.get('/pos/sales', { params: { size: 8 } })

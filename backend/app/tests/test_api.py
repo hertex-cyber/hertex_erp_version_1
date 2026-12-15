@@ -89,9 +89,11 @@ async def test_create_and_search_lead(client, auth):
 
 @pytest.mark.asyncio
 async def test_pos_checkout_creates_sale(client, auth):
-    products = await client.get("/api/v1/inventory/products", headers=auth, params={"size": 1})
-    assert products.status_code == 200
-    product = products.json()["items"][0]
+    stock_levels = await client.get("/api/v1/inventory/stock-levels", headers=auth)
+    assert stock_levels.status_code == 200, stock_levels.text
+    stocked = [row for row in stock_levels.json() if Decimal(row["on_hand"]) > 0]
+    assert stocked, "The idempotency test requires a seeded product with available stock"
+    product_id = stocked[0]["product_id"]
 
     session = await client.post(
         "/api/v1/pos/sessions",
@@ -106,7 +108,7 @@ async def test_pos_checkout_creates_sale(client, auth):
         json={
             "session_id": session.json()["id"],
             "payment_method": "cash",
-            "lines": [{"product_id": product["id"], "quantity": 1}],
+            "lines": [{"product_id": product_id, "quantity": 1}],
         },
     )
     assert checkout.status_code == 201, checkout.text
@@ -385,3 +387,222 @@ async def test_unverified_statutory_rules_cannot_be_activated(client, auth):
     )
     assert response.status_code == 409, response.text
     assert "Unverified statutory rules" in response.text
+
+
+@pytest.mark.asyncio
+async def test_pos_checkout_request_idempotency_replays_and_rejects_payload_reuse(client, auth):
+    stock_levels = await client.get("/api/v1/inventory/stock-levels", headers=auth)
+    assert stock_levels.status_code == 200, stock_levels.text
+    stocked = [row for row in stock_levels.json() if Decimal(row["on_hand"]) > 0]
+    assert stocked, "The idempotency test requires a seeded product with available stock"
+    product_id = stocked[0]["product_id"]
+    session = await client.post(
+        "/api/v1/pos/sessions",
+        headers=auth,
+        json={"terminal_name": "Idempotency counter", "opening_cash": 0},
+    )
+    assert session.status_code == 201, session.text
+
+    key = f"pos-checkout-{uuid4().hex}"
+    headers = {**auth, "Idempotency-Key": key}
+    payload = {
+        "session_id": session.json()["id"],
+        "payment_method": "cash",
+        "notes": "idempotency replay test",
+        "lines": [{"product_id": product_id, "quantity": 1}],
+    }
+    first = await client.post("/api/v1/pos/checkout", headers=headers, json=payload)
+    assert first.status_code == 201, first.text
+
+    replay = await client.post("/api/v1/pos/checkout", headers=headers, json=payload)
+    assert replay.status_code == 201, replay.text
+    assert replay.json()["id"] == first.json()["id"]
+    assert replay.json()["sales_order_id"] == first.json()["sales_order_id"]
+    assert replay.json()["sale_number"] == first.json()["sale_number"]
+
+    changed_payload = {**payload, "notes": "different checkout payload"}
+    mismatch = await client.post(
+        "/api/v1/pos/checkout", headers=headers, json=changed_payload
+    )
+    assert mismatch.status_code == 409, mismatch.text
+
+
+@pytest.mark.asyncio
+async def test_pos_checkout_idempotency_record_and_sale_rollback_together(client, auth, monkeypatch):
+    from app.db.session import AsyncSessionLocal
+    from app.modules.finance import service as finance_service
+    from app.modules.pos.models import PosCheckoutRequest, PosSale
+
+    stock_levels = await client.get("/api/v1/inventory/stock-levels", headers=auth)
+    assert stock_levels.status_code == 200, stock_levels.text
+    stocked = [row for row in stock_levels.json() if Decimal(row["on_hand"]) > 0]
+    assert stocked, "Rollback test requires a seeded product with available stock"
+    product_id = stocked[0]["product_id"]
+
+    key = f"pos-rollback-{uuid4().hex}"
+    headers = {**auth, "Idempotency-Key": key}
+    payload = {
+        "session_id": None,
+        "payment_method": "cash",
+        "notes": f"rollback test {key}",
+        "lines": [{"product_id": product_id, "quantity": 1}],
+    }
+
+    async def fail_journal(*args, **kwargs):
+        raise RuntimeError("forced failure after idempotency record flush")
+
+    monkeypatch.setattr(finance_service, "post_invoice_journal", fail_journal)
+    with pytest.raises(RuntimeError, match="forced failure"):
+        await client.post("/api/v1/pos/checkout", headers=headers, json=payload)
+
+    async with AsyncSessionLocal() as db:
+        assert await db.scalar(
+            select(PosCheckoutRequest).where(PosCheckoutRequest.idempotency_key == key)
+        ) is None
+        assert await db.scalar(
+            select(PosSale).where(PosSale.notes == f"rollback test {key}")
+        ) is None
+
+    monkeypatch.undo()
+    retry = await client.post("/api/v1/pos/checkout", headers=headers, json=payload)
+    assert retry.status_code == 201, retry.text
+
+
+@pytest.mark.asyncio
+async def test_pos_checkout_idempotency_keys_are_isolated_by_tenant():
+    from app.db.session import AsyncSessionLocal
+    from app.modules.identity.models import Tenant, User
+    from app.modules.pos.models import PosCheckoutRequest, PosSale
+
+    marker = uuid4().hex
+    key = f"tenant-scope-{marker}"
+    async with AsyncSessionLocal() as db:
+        user = await db.scalar(select(User).where(User.email == "admin@hertex.dev"))
+        assert user is not None and user.tenant_id is not None
+        tenant_a = await db.get(Tenant, user.tenant_id)
+        assert tenant_a is not None
+        tenant_b = Tenant(name=f"Idempotency tenant {marker}", slug=f"idem-{marker}")
+        db.add(tenant_b)
+        await db.flush()
+
+        sale_a = PosSale(
+            tenant_id=tenant_a.id, sale_number=f"IDEMA-{marker[:12]}",
+            subtotal=Decimal("1"), tax=Decimal("0"), total=Decimal("1"),
+            payment_method="cash", status="completed",
+        )
+        sale_b = PosSale(
+            tenant_id=tenant_b.id, sale_number=f"IDEMB-{marker[:12]}",
+            subtotal=Decimal("1"), tax=Decimal("0"), total=Decimal("1"),
+            payment_method="cash", status="completed",
+        )
+        db.add_all([sale_a, sale_b])
+        await db.flush()
+        request_a = PosCheckoutRequest(
+            tenant_id=tenant_a.id, idempotency_key=key,
+            request_hash="a" * 64, sale_id=sale_a.id,
+        )
+        request_b = PosCheckoutRequest(
+            tenant_id=tenant_b.id, idempotency_key=key,
+            request_hash="b" * 64, sale_id=sale_b.id,
+        )
+        db.add_all([request_a, request_b])
+        await db.flush()
+
+        rows_a = list((await db.scalars(
+            select(PosCheckoutRequest).where(
+                PosCheckoutRequest.tenant_id == tenant_a.id,
+                PosCheckoutRequest.idempotency_key == key,
+            )
+        )).all())
+        rows_b = list((await db.scalars(
+            select(PosCheckoutRequest).where(
+                PosCheckoutRequest.tenant_id == tenant_b.id,
+                PosCheckoutRequest.idempotency_key == key,
+            )
+        )).all())
+        assert len(rows_a) == 1 and rows_a[0].sale_id == sale_a.id
+        assert len(rows_b) == 1 and rows_b[0].sale_id == sale_b.id
+        await db.delete(request_a)
+        await db.delete(request_b)
+        await db.delete(sale_a)
+        await db.delete(sale_b)
+        await db.delete(tenant_b)
+        await db.commit()
+
+
+@pytest.mark.asyncio
+async def test_pos_card_tender_posts_to_mapped_bank_gl_account(client, auth):
+    from app.db.session import AsyncSessionLocal
+    from app.modules.finance.models import Account, BankAccount
+
+    async with AsyncSessionLocal() as db:
+        user = await db.scalar(select(__import__("app.modules.identity.models", fromlist=["User"]).User).where(
+            __import__("app.modules.identity.models", fromlist=["User"]).User.email == "admin@hertex.dev"
+        ))
+        assert user is not None and user.tenant_id is not None
+        marker = uuid4().hex[:10].upper()
+        bank_ledger = Account(
+            tenant_id=user.tenant_id,
+            created_by_id=user.id,
+            code=f"POSBANK{marker}",
+            name="POS Card Settlement Clearing",
+            account_type="asset",
+        )
+        db.add(bank_ledger)
+        await db.flush()
+        bank = BankAccount(
+            tenant_id=user.tenant_id,
+            created_by_id=user.id,
+            name="POS Card Settlement",
+            bank_name="Test Acquirer Clearing",
+            account_number=f"TEST-{marker}",
+            currency="INR",
+            ledger_account_id=bank_ledger.id,
+        )
+        db.add(bank)
+        await db.commit()
+        bank_id = bank.id
+        ledger_id = bank_ledger.id
+
+    stock_levels = await client.get("/api/v1/inventory/stock-levels", headers=auth)
+    assert stock_levels.status_code == 200, stock_levels.text
+    stocked = [row for row in stock_levels.json() if Decimal(row["on_hand"]) > 0]
+    assert stocked, "The POS tender test requires a seeded product with available stock"
+
+    checkout = await client.post(
+        "/api/v1/pos/checkout",
+        headers=auth,
+        json={
+            "payment_method": "card",
+            "bank_account_id": str(bank_id),
+            "lines": [{"product_id": stocked[0]["product_id"], "quantity": 1}],
+        },
+    )
+    assert checkout.status_code == 201, checkout.text
+    sale = checkout.json()
+
+    invoices = await client.get("/api/v1/finance/invoices", headers=auth, params={"size": 200})
+    invoice = next(
+        row for row in invoices.json()["items"]
+        if row["source_order_id"] == sale["sales_order_id"]
+    )
+    payments = await client.get(
+        "/api/v1/finance/payments", headers=auth, params={"invoice_id": invoice["id"]}
+    )
+    payment = next(row for row in payments.json()["items"] if row["invoice_id"] == invoice["id"])
+    assert payment["method"] == "card"
+    assert payment["bank_account_id"] == str(bank_id)
+
+    journals = await client.get("/api/v1/finance/journal-entries", headers=auth, params={"size": 200})
+    settlement = next(
+        row for row in journals.json()["items"]
+        if row["id"] == payment["journal_entry_id"]
+    )
+    assert settlement["status"] == "posted"
+    bank_debits = [
+        Decimal(line["debit"]) for line in settlement["lines"]
+        if line["account_id"] == str(ledger_id)
+    ]
+    assert sum(bank_debits) == Decimal(payment["amount"])
+    assert sum(Decimal(line["debit"]) for line in settlement["lines"]) == Decimal(payment["amount"])
+    assert sum(Decimal(line["credit"]) for line in settlement["lines"]) == Decimal(payment["amount"])

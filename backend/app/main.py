@@ -31,6 +31,7 @@ async def bootstrap_database() -> None:
 async def lifespan(_: FastAPI):
     import app.core.subscribers  # noqa: F401
 
+    settings.validate_production_security()
     await bootstrap_database()
     yield
     await engine.dispose()
