@@ -1,3 +1,4 @@
+import base64
 import math
 import re
 import secrets
@@ -12,6 +13,7 @@ from sqlalchemy.orm import selectinload
 
 from app.core.audit import record_audit
 from app.core.config import settings
+from app.core.crypto import decrypt as decrypt_secret, encrypt as encrypt_secret
 from app.core.deps import get_current_user, require_permissions, require_superuser
 from app.core.exceptions import (
     ConflictError,
@@ -126,6 +128,33 @@ def _set_auth_cookies(response: Response, refresh_token: str, csrf_token: str) -
     )
 
 
+def _store_mfa_secret(user: User, secret: str) -> None:
+    ciphertext, nonce, version = encrypt_secret(secret)
+    user.mfa_secret = (
+        f"enc:v1:{version}:"
+        f"{base64.urlsafe_b64encode(nonce).decode('ascii')}:"
+        f"{base64.urlsafe_b64encode(ciphertext).decode('ascii')}"
+    )
+
+
+def _read_mfa_secret(user: User) -> str:
+    stored = user.mfa_secret or ""
+    if not stored:
+        return ""
+    if not stored.startswith("enc:v1:"):
+        # Lazy migration for MFA seeds created before encryption was introduced.
+        _store_mfa_secret(user, stored)
+        return stored
+    try:
+        _, _, version, nonce, ciphertext = stored.split(":", 4)
+        return decrypt_secret(
+            base64.urlsafe_b64decode(ciphertext.encode("ascii")),
+            base64.urlsafe_b64decode(nonce.encode("ascii")),
+            int(version),
+        )
+    except Exception as exc:
+        raise UnauthorizedError("MFA secret cannot be decrypted; contact an administrator") from exc
+
 def _clear_auth_cookies(response: Response) -> None:
     response.delete_cookie(settings.REFRESH_COOKIE_NAME, path="/")
     response.delete_cookie(settings.CSRF_COOKIE_NAME, path="/")
@@ -201,7 +230,6 @@ async def _issue_tokens(
     _set_auth_cookies(response, refresh, csrf)
     return TokenPair(
         access_token=access,
-        refresh_token=refresh,
         user=UserRead.model_validate(user),
     )
 
@@ -333,7 +361,7 @@ async def verify_mfa(
             raise UnauthorizedError("Invalid recovery code")
         token.used_at = datetime.now(timezone.utc)
     else:
-        valid, step = verify_totp(user.mfa_secret or "", payload.code or "")
+        valid, step = verify_totp(_read_mfa_secret(user), payload.code or "")
         if not valid:
             await record_audit(db, user=user, action="mfa.failed", module="identity", entity="user", entity_id=user.id, request=request)
             await db.commit()
@@ -351,7 +379,7 @@ async def verify_mfa(
 @auth_router.post("/mfa/setup", response_model=MfaSetupRead)
 async def setup_mfa(user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
     secret = generate_totp_secret()
-    user.mfa_secret = secret
+    _store_mfa_secret(user, secret)
     await db.commit()
     return MfaSetupRead(secret=secret, uri=totp_uri(secret, user.email), recovery_codes=generate_recovery_codes())
 
@@ -365,7 +393,7 @@ async def enable_mfa(
 ):
     if not user.mfa_secret:
         raise UnauthorizedError("Start MFA setup first")
-    valid, step = verify_totp(user.mfa_secret, payload.code)
+    valid, step = verify_totp(_read_mfa_secret(user), payload.code)
     if not valid:
         raise UnauthorizedError("Invalid verification code")
     user.mfa_enabled = True
@@ -423,18 +451,18 @@ async def refresh(
     response: Response,
     db: AsyncSession = Depends(get_db),
 ):
-    token = payload.refresh_token or request.cookies.get(settings.REFRESH_COOKIE_NAME)
+    # Refresh credentials are accepted only from the HttpOnly cookie.
+    # A body-supplied token is deliberately ignored to prevent bypassing CSRF.
+    token = request.cookies.get(settings.REFRESH_COOKIE_NAME)
     if not token:
-        raise UnauthorizedError("Refresh token required")
-    if not payload.refresh_token:
-        _require_csrf(request)
-        await check_rate_limit(f"refresh:ip:{_client_ip(request) or 'unknown'}")
+        raise UnauthorizedError("Refresh cookie required")
+    _require_csrf(request)
+    await check_rate_limit(f"refresh:ip:{_client_ip(request) or 'unknown'}")
     access, new_refresh, session, user = await rotate_session(db, token, request)
     csrf = secrets.token_urlsafe(24)
     _set_auth_cookies(response, new_refresh, csrf)
     return TokenPair(
         access_token=access,
-        refresh_token=new_refresh,
         user=UserRead.model_validate(user),
     )
 
