@@ -471,7 +471,7 @@ async def test_pos_checkout_idempotency_record_and_sale_rollback_together(client
 @pytest.mark.asyncio
 async def test_pos_checkout_idempotency_keys_are_isolated_by_tenant():
     from app.db.session import AsyncSessionLocal
-    from app.modules.identity.models import Tenant
+    from app.modules.identity.models import Tenant, User
     from app.modules.pos.models import PosCheckoutRequest, PosSale
 
     marker = uuid4().hex
