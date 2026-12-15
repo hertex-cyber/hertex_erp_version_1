@@ -13,7 +13,8 @@ from sqlalchemy.orm import selectinload
 
 from app.core.audit import record_audit
 from app.core.config import settings
-from app.core.crypto import decrypt as decrypt_secret, encrypt as encrypt_secret
+from app.core.crypto import decrypt as decrypt_secret
+from app.core.crypto import encrypt as encrypt_secret
 from app.core.deps import get_current_user, require_permissions, require_superuser
 from app.core.exceptions import (
     ConflictError,
