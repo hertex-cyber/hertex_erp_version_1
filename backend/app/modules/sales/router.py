@@ -24,6 +24,7 @@ from app.modules.finance.service import (
 )
 from app.modules.identity.models import User
 from app.modules.inventory.models import Product
+from app.modules.inventory.stock_control import lock_products_and_validate_stock
 from app.modules.sales.models import Customer, DeliveryChallan, SalesOrder, SalesOrderLine
 from app.modules.sales.schemas import (
     CustomerCreate,
@@ -82,7 +83,9 @@ update_orders = require_permissions("sales.salesorder.update")
 fulfill_orders = require_permissions("sales.order.fulfill")
 
 
-async def _load_order(db: AsyncSession, user: User, order_id) -> SalesOrder:
+async def _load_order(
+    db: AsyncSession, user: User, order_id, *, for_update: bool = False
+) -> SalesOrder:
     stmt = (
         select(SalesOrder)
         .options(selectinload(SalesOrder.customer), selectinload(SalesOrder.lines))
@@ -90,6 +93,8 @@ async def _load_order(db: AsyncSession, user: User, order_id) -> SalesOrder:
     )
     if not user.is_superuser and user.tenant_id:
         stmt = stmt.where(SalesOrder.tenant_id == user.tenant_id)
+    if for_update:
+        stmt = stmt.with_for_update()
     order = await db.scalar(stmt)
     if order is None:
         raise NotFoundError("Sales order not found")
@@ -371,7 +376,9 @@ async def fulfill_order(
     from app.modules.inventory.models import Product, StockMove
     from app.modules.warehouse.models import Warehouse
 
-    order = await _load_order(db, user, order_id)
+    if user.tenant_id is None:
+        raise ValidationError("A tenant is required to fulfil a sales order")
+    order = await _load_order(db, user, order_id, for_update=True)
     if order.status in {"fulfilled", "cancelled"}:
         raise ConflictError(f"Order is already {order.status}")
     registration = None
@@ -386,8 +393,11 @@ async def fulfill_order(
         warehouse = await db.scalar(stmt)
         warehouse_id = warehouse.id if warehouse else None
 
+    products_by_id = await lock_products_and_validate_stock(
+        db, user, [(line.product_id, line.quantity) for line in order.lines]
+    )
     for line in order.lines:
-        product = await db.get(Product, line.product_id)
+        product = products_by_id[line.product_id]
         db.add(
             StockMove(
                 tenant_id=user.tenant_id,
