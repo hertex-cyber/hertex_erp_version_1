@@ -48,10 +48,7 @@ from app.modules.finance.service import (
 from app.modules.hr.models import PayrollRun, Payslip
 from app.modules.identity.models import User
 from app.modules.procurement.models import VendorInvoice, VendorInvoiceTaxLine
-from app.modules.settings.numbering import document_number
-from app.modules.settings.numbering import (
-    commit as commit_number,
-)
+from app.modules.settings.numbering import commit as commit_number, document_number
 
 ZERO = Decimal("0")
 
