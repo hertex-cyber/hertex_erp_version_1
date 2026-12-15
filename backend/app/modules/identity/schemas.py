@@ -120,7 +120,7 @@ class RefreshRequest(ORMModel):
 
 class TokenPair(ORMModel):
     access_token: str
-    refresh_token: str
+    refresh_token: Optional[str] = None
     token_type: str = "bearer"
     user: UserRead
 
