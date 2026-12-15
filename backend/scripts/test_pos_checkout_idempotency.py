@@ -11,7 +11,9 @@ from httpx import ASGITransport, AsyncClient
 from sqlalchemy import func, select
 
 import app.db.registry  # noqa: F401
+from app.core.security import create_access_token
 from app.db.session import AsyncSessionLocal
+from app.modules.identity.models import User
 from app.main import create_app
 from app.modules.finance.models import Invoice, JournalEntry, Payment
 from app.modules.inventory.models import StockMove
@@ -22,15 +24,20 @@ from app.modules.sales.models import SalesOrder
 async def main() -> None:
     app = create_app()
     transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://hertex.test") as client:
-        login = await client.post(
-            "/api/v1/auth/login",
-            json={"email": "admin@hertex.dev", "password": "Admin@12345"},
+    # Build a short-lived test token directly from the seeded CI principal.
+    # The login endpoint has its own rate-limit regression tests; this integration
+    # test targets checkout concurrency and must not depend on shared login counters.
+    async with AsyncSessionLocal() as db:
+        admin = await db.scalar(select(User).where(User.email == "admin@hertex.dev"))
+        if admin is None or not admin.is_active or admin.tenant_id is None:
+            raise AssertionError("Seeded admin principal is missing or inactive")
+        access_token = create_access_token(
+            admin.id, tenant_id=admin.tenant_id, token_version=admin.token_version
         )
-        if login.status_code != 200:
-            raise AssertionError(f"Seeded admin login failed: {login.status_code} {login.text}")
+
+    async with AsyncClient(transport=transport, base_url="http://hertex.test") as client:
         headers = {
-            "Authorization": f"Bearer {login.json()['access_token']}",
+            "Authorization": f"Bearer {access_token}",
             "Idempotency-Key": f"pos-pg-concurrency-{uuid4().hex}",
         }
         stock_response = await client.get("/api/v1/inventory/stock-levels", headers=headers)
