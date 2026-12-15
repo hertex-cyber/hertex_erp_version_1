@@ -55,6 +55,9 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt -r requirements-dev.txt
+      - name: Diagnose Ruff import ordering
+        working-directory: backend
+        run: ruff check --select I --fix --diff app/core/exceptions.py app/modules/finance/compliance_service.py app/modules/identity/router.py
       - name: Ruff, pyright and settings static gates
         working-directory: backend
         run: |
