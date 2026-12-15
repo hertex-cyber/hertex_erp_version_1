@@ -1,7 +1,7 @@
 import time
 from datetime import date
 from decimal import Decimal
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy import select
@@ -205,7 +205,13 @@ async def test_cookie_refresh_requires_csrf_header(client):
     assert body_token_bypass.status_code == 401
 
     accepted = await client.post(
-        "/api/v1/auth/refresh", json={}, headers={"x-csrf-token": csrf}
+        "/api/v1/auth/refresh",
+        json={},
+        headers={"x-csrf-token": csrf},
+        cookies={
+            "hertex_refresh": client.cookies.get("hertex_refresh"),
+            "hertex_csrf": csrf,
+        },
     )
     assert accepted.status_code == 200, accepted.text
     assert accepted.json()["access_token"]
@@ -346,8 +352,8 @@ async def test_stock_guard_rejects_unstocked_and_aggregates_duplicate_lines(clie
                 db,
                 user,
                 [
-                    (created.json()["id"], Decimal("1")),
-                    (created.json()["id"], Decimal("1")),
+                    (UUID(created.json()["id"]), Decimal("1")),
+                    (UUID(created.json()["id"]), Decimal("1")),
                 ],
             )
 
