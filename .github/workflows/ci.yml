@@ -60,7 +60,7 @@ jobs:
         run: |
           ruff check app scripts
           PYTHON=python sh scripts/lint_settings.sh
-          pyright --pythonpath python \
+          pyright --pythonpath "$(python -c 'import sys; print(sys.executable)')" \
             app/tasks/settings_sweeps.py app/workers/celery_app.py \
             scripts/run_settings_sweeps.py scripts/benchmark_settings_gaps.py \
             scripts/benchmark_settings_gaps_endpoint.py
