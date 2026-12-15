@@ -162,7 +162,11 @@ export default function Pos() {
           fingerprint,
           key: globalThis.crypto?.randomUUID?.() ?? `pos-${Date.now()}-${Math.random().toString(16).slice(2)}`,
         }
-        sessionStorage.setItem(storageKey, JSON.stringify(pending))
+        try {
+          sessionStorage.setItem(storageKey, JSON.stringify(pending))
+        } catch {
+          // The in-memory key still protects retries while this page remains open.
+        }
       }
       const { data } = await api.post('/pos/checkout', payload, {
         headers: { 'Idempotency-Key': pending.key },
