@@ -102,8 +102,10 @@ async def pos_checkout(
     db: AsyncSession = Depends(get_db),
 ):
     from app.modules.finance.models import Invoice, InvoiceTaxLine, TaxRegistration
+    from app.modules.finance.schemas import PaymentCreate
     from app.modules.finance.service import (
         calculate_tax_snapshot,
+        create_payment,
         post_invoice_journal,
         tenant_has_gst_setup,
     )
@@ -363,11 +365,11 @@ async def pos_checkout(
         customer_id=payload.customer_id,
         issue_date=checkout_on,
         due_date=checkout_on + timedelta(days=30),
-        status="paid",
+        status="sent",
         subtotal=subtotal,
         tax=tax_total,
         total=total,
-        amount_paid=total,
+        amount_paid=Decimal("0"),
         source_order_id=order.id,
     )
     db.add(invoice)
@@ -403,6 +405,22 @@ async def pos_checkout(
             )
         )
     await post_invoice_journal(db, user, invoice)
+    payment_payload = PaymentCreate(
+        invoice_id=invoice.id,
+        amount=total,
+        method=payload.payment_method,
+        paid_on=checkout_on,
+        bank_account_id=payload.bank_account_id,
+        reference=f"POS:{sale_number}",
+        notes=f"POS checkout {sale_number}",
+    )
+    await create_payment(
+        db,
+        user,
+        invoice,
+        payment_payload,
+        idempotency_key=f"pos-checkout:{sale.id}",
+    )
 
     await record_audit(
         db,
