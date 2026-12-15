@@ -373,7 +373,7 @@ async def fulfill_order(
     db: AsyncSession = Depends(get_db),
 ):
     from app.modules.finance.models import TaxRegistration
-    from app.modules.inventory.models import Product, StockMove
+    from app.modules.inventory.models import StockMove
     from app.modules.warehouse.models import Warehouse
 
     if user.tenant_id is None:
