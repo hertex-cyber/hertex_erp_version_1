@@ -454,9 +454,38 @@ async def close_session(
     )
     if session is None:
         raise NotFoundError("POS session not found")
+    if session.status != "open":
+        raise ConflictError("POS session is already closed")
+    if closing_cash < 0:
+        raise ValidationError("Closing cash cannot be negative")
+    cash_sales = await db.scalar(
+        select(func.coalesce(func.sum(PosSale.total), 0)).where(
+            PosSale.tenant_id == user.tenant_id,
+            PosSale.session_id == session.id,
+            PosSale.status == "completed",
+            PosSale.payment_method == "cash",
+        )
+    )
+    expected_cash = Decimal(session.opening_cash or 0) + Decimal(cash_sales or 0)
+    variance = Decimal(closing_cash) - expected_cash
     session.status = "closed"
     session.closed_at = datetime.now(timezone.utc)
     session.closing_cash = closing_cash
+    await record_audit(
+        db,
+        user=user,
+        action="close",
+        module="pos",
+        entity="PosSession",
+        entity_id=session.id,
+        changes={
+            "opening_cash": str(session.opening_cash),
+            "cash_sales": str(cash_sales or 0),
+            "expected_cash": str(expected_cash),
+            "counted_cash": str(closing_cash),
+            "cash_variance": str(variance),
+        },
+    )
     await db.commit()
     await db.refresh(session)
     return session
