@@ -444,7 +444,7 @@ async def test_pos_checkout_idempotency_record_and_sale_rollback_together(client
     payload = {
         "session_id": None,
         "payment_method": "cash",
-        "notes": "rollback test",
+        "notes": f"rollback test {key}",
         "lines": [{"product_id": product_id, "quantity": 1}],
     }
 
@@ -460,7 +460,7 @@ async def test_pos_checkout_idempotency_record_and_sale_rollback_together(client
             select(PosCheckoutRequest).where(PosCheckoutRequest.idempotency_key == key)
         ) is None
         assert await db.scalar(
-            select(PosSale).where(PosSale.notes == "rollback test")
+            select(PosSale).where(PosSale.notes == f"rollback test {key}")
         ) is None
 
     monkeypatch.undo()
@@ -477,7 +477,9 @@ async def test_pos_checkout_idempotency_keys_are_isolated_by_tenant():
     marker = uuid4().hex
     key = f"tenant-scope-{marker}"
     async with AsyncSessionLocal() as db:
-        tenant_a = await db.scalar(select(Tenant).where(Tenant.slug == "demo"))
+        user = await db.scalar(select(User).where(User.email == "admin@hertex.dev"))
+        assert user is not None and user.tenant_id is not None
+        tenant_a = await db.get(Tenant, user.tenant_id)
         assert tenant_a is not None
         tenant_b = Tenant(name=f"Idempotency tenant {marker}", slug=f"idem-{marker}")
         db.add(tenant_b)
