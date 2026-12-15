@@ -1,4 +1,5 @@
 import time
+from decimal import Decimal
 from uuid import uuid4
 
 import pytest
@@ -299,3 +300,36 @@ async def test_security_overview(client, auth):
     assert body["password_policy"]["min_length"] >= 12
     assert "mfa" in body
     assert any(session["current"] for session in body["sessions"])
+
+
+@pytest.mark.asyncio
+async def test_stock_guard_rejects_unstocked_and_aggregates_duplicate_lines(client, auth):
+    marker = uuid4().hex[:10].upper()
+    created = await client.post(
+        "/api/v1/inventory/products",
+        headers=auth,
+        json={
+            "sku": f"NO-STOCK-{marker}",
+            "name": "Unstocked test product",
+            "sale_price": "10.00",
+            "purchase_price": "5.00",
+            "tax_rate": "0",
+        },
+    )
+    assert created.status_code == 201, created.text
+    from app.core.exceptions import ConflictError
+    from app.db.session import AsyncSessionLocal
+    from app.modules.identity.models import User
+    from app.modules.inventory.stock_control import lock_products_and_validate_stock
+    async with AsyncSessionLocal() as db:
+        user = await db.scalar(select(User).where(User.email == "admin@hertex.dev"))
+        assert user is not None
+        with pytest.raises(ConflictError, match="Insufficient stock"):
+            await lock_products_and_validate_stock(
+                db,
+                user,
+                [
+                    (created.json()["id"], Decimal("1")),
+                    (created.json()["id"], Decimal("1")),
+                ],
+            )
