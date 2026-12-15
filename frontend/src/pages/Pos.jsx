@@ -180,10 +180,10 @@ export default function Pos() {
       try {
         const stored = JSON.parse(sessionStorage.getItem('hertex:pos-checkout-pending') || 'null')
         if (stored?.key === pending.key) sessionStorage.removeItem('hertex:pos-checkout-pending')
-        if (pendingCheckoutRef.current?.key === pending.key) pendingCheckoutRef.current = null
       } catch {
         // The sale succeeded; storage cleanup must not turn it into a failed checkout.
       }
+      if (pendingCheckoutRef.current?.key === pending.key) pendingCheckoutRef.current = null
       setCart([])
       setCustomerId('')
       const salesResponse = await api.get('/pos/sales', { params: { size: 8 } })
