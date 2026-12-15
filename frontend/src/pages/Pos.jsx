@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   Banknote,
   Calculator,
@@ -66,6 +66,7 @@ export default function Pos() {
   const [customerId, setCustomerId] = useState('')
   const [payment, setPayment] = useState('cash')
   const [checkingOut, setCheckingOut] = useState(false)
+  const pendingCheckoutRef = useRef(null)
   const [sessionModal, setSessionModal] = useState(false)
   const [sessionForm, setSessionForm] = useState({ terminal_name: 'Main counter', opening_cash: '0' })
   const [closingCash, setClosingCash] = useState('')
@@ -151,22 +152,26 @@ export default function Pos() {
       // A changed cart/customer/payment gets a fresh key; identical retries replay.
       const fingerprint = JSON.stringify(payload)
       const storageKey = 'hertex:pos-checkout-pending'
-      let pending = null
+      let stored = null
       try {
-        pending = JSON.parse(sessionStorage.getItem(storageKey) || 'null')
+        stored = JSON.parse(sessionStorage.getItem(storageKey) || 'null')
       } catch {
-        pending = null
+        stored = null
       }
+      let pending = pendingCheckoutRef.current?.fingerprint === fingerprint
+        ? pendingCheckoutRef.current
+        : stored
       if (!pending || pending.fingerprint !== fingerprint || !pending.key) {
         pending = {
           fingerprint,
           key: globalThis.crypto?.randomUUID?.() ?? `pos-${Date.now()}-${Math.random().toString(16).slice(2)}`,
         }
-        try {
-          sessionStorage.setItem(storageKey, JSON.stringify(pending))
-        } catch {
-          // The in-memory key still protects retries while this page remains open.
-        }
+      }
+      pendingCheckoutRef.current = pending
+      try {
+        sessionStorage.setItem(storageKey, JSON.stringify(pending))
+      } catch {
+        // The ref keeps the same key for retries if browser storage is unavailable.
       }
       const { data } = await api.post('/pos/checkout', payload, {
         headers: { 'Idempotency-Key': pending.key },
@@ -175,6 +180,7 @@ export default function Pos() {
       try {
         const stored = JSON.parse(sessionStorage.getItem('hertex:pos-checkout-pending') || 'null')
         if (stored?.key === pending.key) sessionStorage.removeItem('hertex:pos-checkout-pending')
+        if (pendingCheckoutRef.current?.key === pending.key) pendingCheckoutRef.current = null
       } catch {
         // The sale succeeded; storage cleanup must not turn it into a failed checkout.
       }
