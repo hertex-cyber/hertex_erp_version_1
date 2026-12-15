@@ -132,7 +132,7 @@ test('typed setting change drives invoice terms and is auditable with secret rot
   await expect(secretRow).toContainText(/pending|active/i)
 
   const audits = await apiJson('/system/audit-logs?module=settings&action=settings.secret.rotate&size=20')
-  expect(audits.items.some((item) => item.changes?.key === SECRET_KEY)).toBeTruthy()
+  expect(audits.items.some((item) => item.changes?.resource === SECRET_KEY)).toBeTruthy()
 
   await page.goto(`/settings/history?key=${SECRET_KEY}`)
   await expect(page.getByTestId('history-timeline')).toContainText('settings.secret.rotate')
