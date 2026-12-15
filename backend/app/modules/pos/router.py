@@ -17,8 +17,8 @@ from app.core.exceptions import ConflictError, NotFoundError, ValidationError
 from app.core.schemas import Page
 from app.db.session import get_db
 from app.modules.identity.models import User
-from app.modules.pos.models import PosSale, PosSaleLine, PosSession
 from app.modules.inventory.stock_control import lock_products_and_validate_stock
+from app.modules.pos.models import PosSale, PosSaleLine, PosSession
 from app.modules.pos.schemas import (
     PosSaleCreate,
     PosSaleRead,
@@ -109,7 +109,7 @@ async def pos_checkout(
         post_invoice_journal,
         tenant_has_gst_setup,
     )
-    from app.modules.inventory.models import Product, StockMove
+    from app.modules.inventory.models import StockMove
     from app.modules.sales.models import Customer, SalesOrder, SalesOrderLine
     from app.modules.warehouse.models import Warehouse
 
