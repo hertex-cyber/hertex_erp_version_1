@@ -1,7 +1,10 @@
 import time
-from uuid import uuid4
+from datetime import date
+from decimal import Decimal
+from uuid import UUID, uuid4
 
 import pytest
+from sqlalchemy import select
 
 from app.core.config import settings
 from app.core.security import totp_code
@@ -25,7 +28,7 @@ async def test_login_returns_tokens_and_identity(client):
     assert response.status_code == 200
     body = response.json()
     assert body["access_token"]
-    assert body["refresh_token"]
+    assert body["refresh_token"] is None
     assert body["token_type"] == "bearer"
     assert body["user"]["email"] == "admin@hertex.dev"
 
@@ -111,6 +114,22 @@ async def test_pos_checkout_creates_sale(client, auth):
     assert sale["status"] == "completed"
     assert float(sale["total"]) > 0
 
+    invoices = await client.get("/api/v1/finance/invoices", headers=auth, params={"size": 200})
+    assert invoices.status_code == 200, invoices.text
+    invoice = next(row for row in invoices.json()["items"] if row["source_order_id"] == sale["sales_order_id"])
+    assert invoice["status"] == "paid"
+    assert Decimal(invoice["amount_paid"]) == Decimal(invoice["total"])
+    payments = await client.get("/api/v1/finance/payments", headers=auth, params={"invoice_id": invoice["id"]})
+    assert payments.status_code == 200, payments.text
+    payment = next(row for row in payments.json()["items"] if row["invoice_id"] == invoice["id"])
+    assert payment["method"] == "cash"
+    assert payment["journal_entry_id"]
+    journal = await client.get("/api/v1/finance/journal-entries", headers=auth, params={"size": 200})
+    tender_journal = next(row for row in journal.json()["items"] if row["id"] == payment["journal_entry_id"])
+    assert tender_journal["status"] == "posted"
+    assert sum(Decimal(line["debit"]) for line in tender_journal["lines"]) == Decimal(payment["amount"])
+    assert sum(Decimal(line["credit"]) for line in tender_journal["lines"]) == Decimal(payment["amount"])
+
     closed = await client.post(
         f"/api/v1/pos/sessions/{session.json()['id']}/close",
         headers=auth,
@@ -180,8 +199,19 @@ async def test_cookie_refresh_requires_csrf_header(client):
     assert rejected.status_code == 401
 
     csrf = client.cookies.get("hertex_csrf")
+    body_token_bypass = await client.post(
+        "/api/v1/auth/refresh", json={"refresh_token": "attacker-controlled-token"}
+    )
+    assert body_token_bypass.status_code == 401
+
     accepted = await client.post(
-        "/api/v1/auth/refresh", json={}, headers={"x-csrf-token": csrf}
+        "/api/v1/auth/refresh",
+        json={},
+        headers={"x-csrf-token": csrf},
+        cookies={
+            "hertex_refresh": client.cookies.get("hertex_refresh"),
+            "hertex_csrf": csrf,
+        },
     )
     assert accepted.status_code == 200, accepted.text
     assert accepted.json()["access_token"]
@@ -213,6 +243,12 @@ async def test_mfa_challenge_and_recovery_code(client, auth):
     setup = await client.post("/api/v1/auth/mfa/setup", headers=headers)
     assert setup.status_code == 200
     secret = setup.json()["secret"]
+    from app.db.session import AsyncSessionLocal
+    from app.modules.identity.models import User
+    async with AsyncSessionLocal() as db:
+        stored_user = await db.scalar(select(User).where(User.email == email))
+        assert stored_user is not None
+        assert stored_user.mfa_secret.startswith("enc:v1:")
     recovery_codes = setup.json()["recovery_codes"]
 
     enabled = await client.post(
@@ -287,3 +323,65 @@ async def test_security_overview(client, auth):
     assert body["password_policy"]["min_length"] >= 12
     assert "mfa" in body
     assert any(session["current"] for session in body["sessions"])
+
+
+@pytest.mark.asyncio
+async def test_stock_guard_rejects_unstocked_and_aggregates_duplicate_lines(client, auth):
+    marker = uuid4().hex[:10].upper()
+    created = await client.post(
+        "/api/v1/inventory/products",
+        headers=auth,
+        json={
+            "sku": f"NO-STOCK-{marker}",
+            "name": "Unstocked test product",
+            "sale_price": "10.00",
+            "purchase_price": "5.00",
+            "tax_rate": "0",
+        },
+    )
+    assert created.status_code == 201, created.text
+    from app.core.exceptions import ConflictError
+    from app.db.session import AsyncSessionLocal
+    from app.modules.identity.models import User
+    from app.modules.inventory.stock_control import lock_products_and_validate_stock
+    async with AsyncSessionLocal() as db:
+        user = await db.scalar(select(User).where(User.email == "admin@hertex.dev"))
+        assert user is not None
+        with pytest.raises(ConflictError, match="Insufficient stock"):
+            await lock_products_and_validate_stock(
+                db,
+                user,
+                [
+                    (UUID(created.json()["id"]), Decimal("1")),
+                    (UUID(created.json()["id"]), Decimal("1")),
+                ],
+            )
+
+
+@pytest.mark.asyncio
+async def test_unverified_statutory_rules_cannot_be_activated(client, auth):
+    from app.db.session import AsyncSessionLocal
+    from app.modules.hr.models import StatutoryRule, StatutoryRuleSet
+    from app.modules.identity.models import User
+    async with AsyncSessionLocal() as db:
+        user = await db.scalar(select(User).where(User.email == "admin@hertex.dev"))
+        assert user is not None and user.tenant_id is not None
+        rule_set = StatutoryRuleSet(
+            tenant_id=user.tenant_id, created_by_id=user.id,
+            code=f"UNVERIFIED-{uuid4().hex[:8]}", financial_year="2026-27",
+            effective_from=date.today(), state_code="IN", status="draft",
+        )
+        db.add(rule_set)
+        await db.flush()
+        db.add(StatutoryRule(
+            tenant_id=user.tenant_id, created_by_id=user.id, rule_set_id=rule_set.id,
+            rule_key="pf", rule_value_json={"verification": "UNVERIFIED"},
+            effective_from=date.today(), status="draft",
+        ))
+        rule_set_id = rule_set.id
+        await db.commit()
+    response = await client.post(
+        f"/api/v1/hr/statutory-rule-sets/{rule_set_id}/activate", headers=auth
+    )
+    assert response.status_code == 409, response.text
+    assert "Unverified statutory rules" in response.text

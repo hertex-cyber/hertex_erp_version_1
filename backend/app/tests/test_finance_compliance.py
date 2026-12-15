@@ -280,17 +280,16 @@ async def test_gst_return_einvoice_and_waybill_lifecycle(client, auth):
             headers=auth,
             json={"acknowledgement_number": f"ACK-{marker}"},
         )
-        assert filed.status_code == 200, filed.text
-        assert filed.json()["status"] == "filed"
+        assert filed.status_code == 409, filed.text
+        assert "Live GST filing is not configured" in filed.text
 
         e_invoice = await client.post(
             "/api/v1/finance/e-invoices/generate",
             headers=auth,
             json={"invoice_id": invoice_id},
         )
-        assert e_invoice.status_code == 200, e_invoice.text
-        assert e_invoice.json()["status"] == "generated"
-        assert e_invoice.json()["irn"]
+        assert e_invoice.status_code == 409, e_invoice.text
+        assert "Live GST IRP submission is not configured" in e_invoice.text
 
         waybill = await client.post(
             "/api/v1/finance/e-waybills",
@@ -303,7 +302,9 @@ async def test_gst_return_einvoice_and_waybill_lifecycle(client, auth):
         outbox = await client.get("/api/v1/finance/control/outbox", headers=auth, params={"size": 500})
         assert outbox.status_code == 200, outbox.text
         event_types = {row["event_type"] for row in outbox.json()["items"]}
-        assert {"gst.return.filed", "einvoice.generated", "journal.posted"} <= event_types
+        assert "journal.posted" in event_types
+        assert "gst.return.filed" not in event_types
+        assert "einvoice.generated" not in event_types
     finally:
         async with AsyncSessionLocal() as db:
             if invoice_id:

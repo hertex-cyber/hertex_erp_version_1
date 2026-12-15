@@ -43,7 +43,7 @@ function normalizeAudit(row) {
     id: row.id,
     source: 'audit',
     action: row.action,
-    key: changes.key || row.entity_id || row.entity,
+    key: changes.key || changes.resource || row.entity_id || row.entity,
     actor: formatActor(row),
     timestamp: row.created_at,
     before: changes.old_value ?? changes.before ?? changes.previous_mask,

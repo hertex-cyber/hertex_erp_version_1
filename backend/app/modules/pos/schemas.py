@@ -50,7 +50,8 @@ class PosSaleCreate(ORMModel):
     customer_id: Optional[UUID] = None
     tax_registration_id: Optional[UUID] = None
     place_of_supply_state_code: Optional[str] = Field(default=None, pattern=r"^[0-9]{2}$")
-    payment_method: str = "cash"
+    payment_method: str = Field(default="cash", pattern="^(cash|bank|upi|card|cheque)$")
+    bank_account_id: Optional[UUID] = None
     notes: Optional[str] = None
     lines: list[PosSaleLineCreate] = Field(min_length=1)
 

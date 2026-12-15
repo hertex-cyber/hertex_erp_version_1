@@ -60,7 +60,7 @@ jobs:
         run: |
           ruff check app scripts
           PYTHON=python sh scripts/lint_settings.sh
-          pyright --pythonpath python \
+          pyright --pythonpath "$(python -c 'import sys; print(sys.executable)')" \
             app/tasks/settings_sweeps.py app/workers/celery_app.py \
             scripts/run_settings_sweeps.py scripts/benchmark_settings_gaps.py \
             scripts/benchmark_settings_gaps_endpoint.py
@@ -73,6 +73,9 @@ jobs:
           alembic upgrade head
           python -m app.db.seed
           python -m app.db.seed
+      - name: PostgreSQL concurrent stock oversell guard
+        working-directory: backend
+        run: PYTHONPATH=. python scripts/test_stock_concurrency.py
       - name: Celery sweep wiring
         working-directory: backend
         run: |
@@ -199,7 +202,7 @@ jobs:
             -H 'Content-Type: application/json' \
             -d '{"email":"admin@hertex.dev","password":"Admin@12345"}' \
             | python -c 'import json,sys; print(json.load(sys.stdin)["access_token"])')
-          python scripts/benchmark_settings_gaps_endpoint.py --token "$TOKEN" --cleanup
+          PYTHONPATH=. python scripts/benchmark_settings_gaps_endpoint.py --token "$TOKEN" --cleanup
       - name: Upload failure artifacts
         if: failure()
         uses: actions/upload-artifact@v4

@@ -17,6 +17,7 @@ from app.core.exceptions import ConflictError, NotFoundError, ValidationError
 from app.core.schemas import Page
 from app.db.session import get_db
 from app.modules.identity.models import User
+from app.modules.inventory.stock_control import lock_products_and_validate_stock
 from app.modules.pos.models import PosSale, PosSaleLine, PosSession
 from app.modules.pos.schemas import (
     PosSaleCreate,
@@ -101,8 +102,10 @@ async def pos_checkout(
     db: AsyncSession = Depends(get_db),
 ):
     from app.modules.finance.models import Invoice, InvoiceTaxLine, TaxRegistration
+    from app.modules.finance.schemas import PaymentCreate
     from app.modules.finance.service import (
         calculate_tax_snapshot,
+        create_payment,
         post_invoice_journal,
         tenant_has_gst_setup,
     )
@@ -110,17 +113,41 @@ async def pos_checkout(
     from app.modules.sales.models import Customer, SalesOrder, SalesOrderLine
     from app.modules.warehouse.models import Warehouse
 
+    if user.tenant_id is None:
+        raise ValidationError("A tenant is required for POS checkout")
+
     if payload.session_id:
-        session = await db.scalar(select(PosSession).where(PosSession.id == payload.session_id))
+        session = await db.scalar(
+            select(PosSession)
+            .where(PosSession.id == payload.session_id, PosSession.tenant_id == user.tenant_id)
+            .with_for_update()
+        )
         if session is None:
             raise NotFoundError("POS session not found")
         if session.status != "open":
             raise ConflictError("POS session is not open")
 
+    gst_enabled = await tenant_has_gst_setup(db, user.tenant_id)
+    if gst_enabled:
+        # Validate mandatory GST classification before stock availability so
+        # users receive the actionable tax error even when the SKU is unstocked.
+        for line in payload.lines:
+            candidate = await db.scalar(
+                select(Product).where(
+                    Product.id == line.product_id,
+                    Product.tenant_id == user.tenant_id,
+                    Product.is_active.is_(True),
+                )
+            )
+            if candidate is not None and candidate.tax_code_id is None:
+                raise ValidationError(f"Product {candidate.name} has no GST tax code")
+
+    products_by_id = await lock_products_and_validate_stock(
+        db, user, [(line.product_id, line.quantity) for line in payload.lines]
+    )
     subtotal = Decimal("0")
     tax_total = Decimal("0")
     resolved = []
-    gst_enabled = await tenant_has_gst_setup(db, user.tenant_id)
     registration = None
     place_of_supply = payload.place_of_supply_state_code
     if gst_enabled:
@@ -167,12 +194,7 @@ async def pos_checkout(
         place_of_supply = place_of_supply or registration.state_code
 
     for line in payload.lines:
-        product_stmt = select(Product).where(Product.id == line.product_id, Product.is_active.is_(True))
-        if not user.is_superuser and user.tenant_id:
-            product_stmt = product_stmt.where(Product.tenant_id == user.tenant_id)
-        product = await db.scalar(product_stmt)
-        if product is None:
-            raise NotFoundError(f"Product {line.product_id} not found")
+        product = products_by_id[line.product_id]
         unit_price = line.unit_price if line.unit_price is not None else product.sale_price
         base = (unit_price * line.quantity).quantize(Decimal("0.01"))
         tax_snapshot = None
@@ -357,11 +379,11 @@ async def pos_checkout(
         customer_id=payload.customer_id,
         issue_date=checkout_on,
         due_date=checkout_on + timedelta(days=30),
-        status="paid",
+        status="sent",
         subtotal=subtotal,
         tax=tax_total,
         total=total,
-        amount_paid=total,
+        amount_paid=Decimal("0"),
         source_order_id=order.id,
     )
     db.add(invoice)
@@ -397,6 +419,22 @@ async def pos_checkout(
             )
         )
     await post_invoice_journal(db, user, invoice)
+    payment_payload = PaymentCreate(
+        invoice_id=invoice.id,
+        amount=total,
+        method=payload.payment_method,
+        paid_on=checkout_on,
+        bank_account_id=payload.bank_account_id,
+        reference=f"POS:{sale_number}",
+        notes=f"POS checkout {sale_number}",
+    )
+    await create_payment(
+        db,
+        user,
+        invoice,
+        payment_payload,
+        idempotency_key=f"pos-checkout:{sale.id}",
+    )
 
     await record_audit(
         db,
@@ -421,12 +459,47 @@ async def close_session(
     user: User = Depends(require_permissions("pos.session.update")),
     db: AsyncSession = Depends(get_db),
 ):
-    session = await db.scalar(select(PosSession).where(PosSession.id == session_id))
+    if user.tenant_id is None:
+        raise ValidationError("A tenant is required to close a POS session")
+    session = await db.scalar(
+        select(PosSession)
+        .where(PosSession.id == session_id, PosSession.tenant_id == user.tenant_id)
+        .with_for_update()
+    )
     if session is None:
         raise NotFoundError("POS session not found")
+    if session.status != "open":
+        raise ConflictError("POS session is already closed")
+    if closing_cash < 0:
+        raise ValidationError("Closing cash cannot be negative")
+    cash_sales = await db.scalar(
+        select(func.coalesce(func.sum(PosSale.total), 0)).where(
+            PosSale.tenant_id == user.tenant_id,
+            PosSale.session_id == session.id,
+            PosSale.status == "completed",
+            PosSale.payment_method == "cash",
+        )
+    )
+    expected_cash = Decimal(session.opening_cash or 0) + Decimal(cash_sales or 0)
+    variance = Decimal(closing_cash) - expected_cash
     session.status = "closed"
     session.closed_at = datetime.now(timezone.utc)
     session.closing_cash = closing_cash
+    await record_audit(
+        db,
+        user=user,
+        action="close",
+        module="pos",
+        entity="PosSession",
+        entity_id=session.id,
+        changes={
+            "opening_cash": str(session.opening_cash),
+            "cash_sales": str(cash_sales or 0),
+            "expected_cash": str(expected_cash),
+            "counted_cash": str(closing_cash),
+            "cash_variance": str(variance),
+        },
+    )
     await db.commit()
     await db.refresh(session)
     return session
