@@ -75,7 +75,7 @@ jobs:
           python -m app.db.seed
       - name: PostgreSQL concurrent stock oversell guard
         working-directory: backend
-        run: python scripts/test_stock_concurrency.py
+        run: PYTHONPATH=. python scripts/test_stock_concurrency.py
       - name: Celery sweep wiring
         working-directory: backend
         run: |
@@ -202,7 +202,7 @@ jobs:
             -H 'Content-Type: application/json' \
             -d '{"email":"admin@hertex.dev","password":"Admin@12345"}' \
             | python -c 'import json,sys; print(json.load(sys.stdin)["access_token"])')
-          python scripts/benchmark_settings_gaps_endpoint.py --token "$TOKEN" --cleanup
+          PYTHONPATH=. python scripts/benchmark_settings_gaps_endpoint.py --token "$TOKEN" --cleanup
       - name: Upload failure artifacts
         if: failure()
         uses: actions/upload-artifact@v4
