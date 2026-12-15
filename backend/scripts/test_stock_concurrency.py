@@ -8,7 +8,6 @@ from uuid import uuid4
 from sqlalchemy import func, select
 
 import app.db.registry  # noqa: F401 — register all ORM tables before mapper flushes
-
 from app.core.exceptions import ConflictError
 from app.db.session import AsyncSessionLocal
 from app.modules.identity.models import User
