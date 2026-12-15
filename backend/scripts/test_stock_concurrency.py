@@ -5,7 +5,7 @@ from datetime import date
 from decimal import Decimal
 from uuid import uuid4
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from app.core.exceptions import ConflictError
 from app.db.session import AsyncSessionLocal
@@ -59,10 +59,6 @@ async def main() -> None:
         if sorted(outcomes) != ["issued", "rejected"]:
             raise AssertionError(f"Expected one issue and one rejection, got {outcomes}")
         async with AsyncSessionLocal() as db:
-            balance = await db.scalar(
-                select(StockMove.quantity).where(StockMove.product_id == product_id)
-            )
-            from sqlalchemy import func
             total = await db.scalar(
                 select(func.coalesce(func.sum(StockMove.quantity), 0)).where(
                     StockMove.product_id == product_id, StockMove.status == "posted"
