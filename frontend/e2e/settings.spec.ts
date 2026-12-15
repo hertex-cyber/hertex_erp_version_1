@@ -129,7 +129,7 @@ test('typed setting change drives invoice terms and is auditable with secret rot
   await secretRow.getByTestId(`secret-rotate-${SECRET_KEY}`).click()
   await page.getByTestId('secret-value').fill(`e2e-rotate-${Date.now()}`)
   await page.getByTestId('secret-action-submit').click()
-  await expect(secretRow).toContainText(/pending|active/i)
+  await expect(secretRow).toContainText(/pending/i)
 
   const audits = await apiJson('/system/audit-logs?module=settings&action=settings.secret.rotate&size=20')
   expect(audits.items.some((item) => item.changes?.resource === SECRET_KEY)).toBeTruthy()
