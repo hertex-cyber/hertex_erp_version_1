@@ -109,7 +109,7 @@ async def pos_checkout(
         post_invoice_journal,
         tenant_has_gst_setup,
     )
-    from app.modules.inventory.models import StockMove
+    from app.modules.inventory.models import Product, StockMove
     from app.modules.sales.models import Customer, SalesOrder, SalesOrderLine
     from app.modules.warehouse.models import Warehouse
 
@@ -127,13 +127,27 @@ async def pos_checkout(
         if session.status != "open":
             raise ConflictError("POS session is not open")
 
+    gst_enabled = await tenant_has_gst_setup(db, user.tenant_id)
+    if gst_enabled:
+        # Validate mandatory GST classification before stock availability so
+        # users receive the actionable tax error even when the SKU is unstocked.
+        for line in payload.lines:
+            candidate = await db.scalar(
+                select(Product).where(
+                    Product.id == line.product_id,
+                    Product.tenant_id == user.tenant_id,
+                    Product.is_active.is_(True),
+                )
+            )
+            if candidate is not None and candidate.tax_code_id is None:
+                raise ValidationError(f"Product {candidate.name} has no GST tax code")
+
     products_by_id = await lock_products_and_validate_stock(
         db, user, [(line.product_id, line.quantity) for line in payload.lines]
     )
     subtotal = Decimal("0")
     tax_total = Decimal("0")
     resolved = []
-    gst_enabled = await tenant_has_gst_setup(db, user.tenant_id)
     registration = None
     place_of_supply = payload.place_of_supply_state_code
     if gst_enabled:
