@@ -73,6 +73,9 @@ jobs:
           alembic upgrade head
           python -m app.db.seed
           python -m app.db.seed
+      - name: PostgreSQL concurrent POS checkout idempotency
+        working-directory: backend
+        run: PYTHONPATH=. python scripts/test_pos_checkout_idempotency.py
       - name: PostgreSQL concurrent stock oversell guard
         working-directory: backend
         run: PYTHONPATH=. python scripts/test_stock_concurrency.py
