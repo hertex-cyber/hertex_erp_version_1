@@ -349,3 +349,32 @@ async def test_stock_guard_rejects_unstocked_and_aggregates_duplicate_lines(clie
                     (created.json()["id"], Decimal("1")),
                 ],
             )
+
+
+@pytest.mark.asyncio
+async def test_unverified_statutory_rules_cannot_be_activated(client, auth):
+    from app.db.session import AsyncSessionLocal
+    from app.modules.hr.models import StatutoryRule, StatutoryRuleSet
+    from app.modules.identity.models import User
+    async with AsyncSessionLocal() as db:
+        user = await db.scalar(select(User).where(User.email == "admin@hertex.dev"))
+        assert user is not None and user.tenant_id is not None
+        rule_set = StatutoryRuleSet(
+            tenant_id=user.tenant_id, created_by_id=user.id,
+            code=f"UNVERIFIED-{uuid4().hex[:8]}", financial_year="2026-27",
+            effective_from=date.today(), state_code="IN", status="draft",
+        )
+        db.add(rule_set)
+        await db.flush()
+        db.add(StatutoryRule(
+            tenant_id=user.tenant_id, created_by_id=user.id, rule_set_id=rule_set.id,
+            rule_key="pf", rule_value_json={"verification": "UNVERIFIED"},
+            effective_from=date.today(), status="draft",
+        ))
+        rule_set_id = rule_set.id
+        await db.commit()
+    response = await client.post(
+        f"/api/v1/hr/statutory-rule-sets/{rule_set_id}/activate", headers=auth
+    )
+    assert response.status_code == 409, response.text
+    assert "Unverified statutory rules" in response.text
