@@ -2,6 +2,7 @@ import time
 from uuid import uuid4
 
 import pytest
+from sqlalchemy import select
 
 from app.core.config import settings
 from app.core.security import totp_code
@@ -25,7 +26,7 @@ async def test_login_returns_tokens_and_identity(client):
     assert response.status_code == 200
     body = response.json()
     assert body["access_token"]
-    assert body["refresh_token"]
+    assert body["refresh_token"] is None
     assert body["token_type"] == "bearer"
     assert body["user"]["email"] == "admin@hertex.dev"
 
@@ -180,6 +181,11 @@ async def test_cookie_refresh_requires_csrf_header(client):
     assert rejected.status_code == 401
 
     csrf = client.cookies.get("hertex_csrf")
+    body_token_bypass = await client.post(
+        "/api/v1/auth/refresh", json={"refresh_token": "attacker-controlled-token"}
+    )
+    assert body_token_bypass.status_code == 401
+
     accepted = await client.post(
         "/api/v1/auth/refresh", json={}, headers={"x-csrf-token": csrf}
     )
@@ -213,6 +219,12 @@ async def test_mfa_challenge_and_recovery_code(client, auth):
     setup = await client.post("/api/v1/auth/mfa/setup", headers=headers)
     assert setup.status_code == 200
     secret = setup.json()["secret"]
+    from app.db.session import AsyncSessionLocal
+    from app.modules.identity.models import User
+    async with AsyncSessionLocal() as db:
+        stored_user = await db.scalar(select(User).where(User.email == email))
+        assert stored_user is not None
+        assert stored_user.mfa_secret.startswith("enc:v1:")
     recovery_codes = setup.json()["recovery_codes"]
 
     enabled = await client.post(
