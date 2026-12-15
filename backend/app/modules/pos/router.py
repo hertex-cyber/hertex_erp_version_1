@@ -18,6 +18,7 @@ from app.core.schemas import Page
 from app.db.session import get_db
 from app.modules.identity.models import User
 from app.modules.pos.models import PosSale, PosSaleLine, PosSession
+from app.modules.inventory.stock_control import lock_products_and_validate_stock
 from app.modules.pos.schemas import (
     PosSaleCreate,
     PosSaleRead,
@@ -110,13 +111,23 @@ async def pos_checkout(
     from app.modules.sales.models import Customer, SalesOrder, SalesOrderLine
     from app.modules.warehouse.models import Warehouse
 
+    if user.tenant_id is None:
+        raise ValidationError("A tenant is required for POS checkout")
+
     if payload.session_id:
-        session = await db.scalar(select(PosSession).where(PosSession.id == payload.session_id))
+        session = await db.scalar(
+            select(PosSession)
+            .where(PosSession.id == payload.session_id, PosSession.tenant_id == user.tenant_id)
+            .with_for_update()
+        )
         if session is None:
             raise NotFoundError("POS session not found")
         if session.status != "open":
             raise ConflictError("POS session is not open")
 
+    products_by_id = await lock_products_and_validate_stock(
+        db, user, [(line.product_id, line.quantity) for line in payload.lines]
+    )
     subtotal = Decimal("0")
     tax_total = Decimal("0")
     resolved = []
@@ -167,12 +178,7 @@ async def pos_checkout(
         place_of_supply = place_of_supply or registration.state_code
 
     for line in payload.lines:
-        product_stmt = select(Product).where(Product.id == line.product_id, Product.is_active.is_(True))
-        if not user.is_superuser and user.tenant_id:
-            product_stmt = product_stmt.where(Product.tenant_id == user.tenant_id)
-        product = await db.scalar(product_stmt)
-        if product is None:
-            raise NotFoundError(f"Product {line.product_id} not found")
+        product = products_by_id[line.product_id]
         unit_price = line.unit_price if line.unit_price is not None else product.sale_price
         base = (unit_price * line.quantity).quantize(Decimal("0.01"))
         tax_snapshot = None
@@ -421,7 +427,13 @@ async def close_session(
     user: User = Depends(require_permissions("pos.session.update")),
     db: AsyncSession = Depends(get_db),
 ):
-    session = await db.scalar(select(PosSession).where(PosSession.id == session_id))
+    if user.tenant_id is None:
+        raise ValidationError("A tenant is required to close a POS session")
+    session = await db.scalar(
+        select(PosSession)
+        .where(PosSession.id == session_id, PosSession.tenant_id == user.tenant_id)
+        .with_for_update()
+    )
     if session is None:
         raise NotFoundError("POS session not found")
     session.status = "closed"
