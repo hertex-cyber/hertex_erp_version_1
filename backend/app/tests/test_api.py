@@ -385,3 +385,39 @@ async def test_unverified_statutory_rules_cannot_be_activated(client, auth):
     )
     assert response.status_code == 409, response.text
     assert "Unverified statutory rules" in response.text
+
+
+@pytest.mark.asyncio
+async def test_pos_checkout_request_idempotency_replays_and_rejects_payload_reuse(client, auth):
+    products = await client.get("/api/v1/inventory/products", headers=auth, params={"size": 1})
+    assert products.status_code == 200
+    product = products.json()["items"][0]
+    session = await client.post(
+        "/api/v1/pos/sessions",
+        headers=auth,
+        json={"terminal_name": "Idempotency counter", "opening_cash": 0},
+    )
+    assert session.status_code == 201, session.text
+
+    key = f"pos-checkout-{uuid4().hex}"
+    headers = {**auth, "Idempotency-Key": key}
+    payload = {
+        "session_id": session.json()["id"],
+        "payment_method": "cash",
+        "notes": "idempotency replay test",
+        "lines": [{"product_id": product["id"], "quantity": 1}],
+    }
+    first = await client.post("/api/v1/pos/checkout", headers=headers, json=payload)
+    assert first.status_code == 201, first.text
+
+    replay = await client.post("/api/v1/pos/checkout", headers=headers, json=payload)
+    assert replay.status_code == 201, replay.text
+    assert replay.json()["id"] == first.json()["id"]
+    assert replay.json()["sales_order_id"] == first.json()["sales_order_id"]
+    assert replay.json()["sale_number"] == first.json()["sale_number"]
+
+    changed_payload = {**payload, "notes": "different checkout payload"}
+    mismatch = await client.post(
+        "/api/v1/pos/checkout", headers=headers, json=changed_payload
+    )
+    assert mismatch.status_code == 409, mismatch.text
