@@ -214,131 +214,26 @@ async def build_gst_return(
 async def file_gst_return(
     db: AsyncSession, user: User, gst_return_id: UUID, *, acknowledgement_number: str
 ) -> GstReturn:
-    record = await db.scalar(_scope(select(GstReturn).where(GstReturn.id == gst_return_id), GstReturn, user))
-    if record is None:
-        raise NotFoundError("GST return not found")
-    if record.status == "filed":
-        raise ConflictError("GST return is already filed")
-    if len(acknowledgement_number.strip()) < 4:
-        raise ValidationError("Acknowledge number must be at least 4 characters")
-    before = {"status": record.status}
-    record.status = "filed"
-    record.filed_at = datetime.now(timezone.utc)
-    record.filed_by_id = user.id
-    record.acknowledgement_number = acknowledgement_number.strip()
-    await record_finance_audit(
-        db,
-        user=user,
-        entity_type="gst_return",
-        entity_id=record.id,
-        action="file",
-        before=before,
-        after={"status": "filed", "acknowledgement_number": record.acknowledgement_number},
-    )
-    await enqueue_outbox(
-        db,
-        tenant_id=user.tenant_id,
-        event_type="gst.return.filed",
-        aggregate_type="gst_return",
-        aggregate_id=record.id,
-        payload={"filing_period": record.filing_period, "return_type": record.return_type},
-    )
-    await db.flush()
-    return record
+    """Fail closed until a GST portal/GSP submission adapter is configured.
 
+    A user-entered acknowledgement is not proof of a portal filing. Keep the
+    return in draft until the provider returns a verified acceptance response.
+    """
+    raise ConflictError(
+        "Live GST filing is not configured. The return remains a draft; "
+        "manual acknowledgement numbers cannot mark it as filed."
+    )
 
 async def generate_e_invoice(db: AsyncSession, user: User, invoice_id: UUID) -> EInvoice:
-    invoice = await db.scalar(
-        _scope(
-            select(Invoice).options(selectinload(Invoice.tax_lines)).where(Invoice.id == invoice_id),
-            Invoice,
-            user,
-        )
-    )
-    if invoice is None:
-        raise NotFoundError("Invoice not found")
-    if invoice.status == "draft":
-        raise ValidationError("Only a posted invoice can generate an e-invoice")
-    existing = await db.scalar(
-        _scope(select(EInvoice).where(EInvoice.invoice_id == invoice_id), EInvoice, user)
-    )
-    if existing is not None and existing.status in {"generated", "cancelled"}:
-        return existing
-    irn = hashlib.sha256(f"{user.tenant_id}:{invoice.id}:{invoice.invoice_number}".encode()).hexdigest()[:64]
-    registration = await db.scalar(
-        select(TaxRegistration).where(TaxRegistration.tenant_id == user.tenant_id)
-    )
-    if registration and registration.gstin:
-        series = await select_gstin_series(
-            db, tenant_id=user.tenant_id, key="invoice", gstin=registration.gstin
-        )
-        if series is not None:
-            validate_gst_renderable(
-                invoice.invoice_number,
-                doc_type="gst_invoice",
-                irp_safe=series.irp_safe or True,
-                max_length=series.max_length or 16,
-            )
-            allocation = await find_allocation(
-                db, tenant_id=user.tenant_id, rendered=invoice.invoice_number
-            )
-            await assert_no_collision(
-                db,
-                tenant_id=user.tenant_id,
-                rendered=invoice.invoice_number,
-                fiscal_year=allocation.fiscal_year if allocation else None,
-                sequence_id=allocation.sequence_id if allocation else series.id,
-                exclude_allocation_id=allocation.id if allocation else None,
-            )
-    payload = {
-        "invoice_number": invoice.invoice_number,
-        "issue_date": str(invoice.issue_date),
-        "total": str(invoice.total),
-        "gstin": registration.gstin if registration else None,
-        "tax_lines": [
-            {
-                "tax_code_id": str(line.tax_code_id) if line.tax_code_id else None,
-                "taxable_amount": str(line.taxable_amount),
-                "cgst": str(line.cgst_amount),
-                "sgst": str(line.sgst_amount),
-                "igst": str(line.igst_amount),
-            }
-            for line in invoice.tax_lines
-        ],
-    }
-    if existing is not None:
-        existing.irn = irn
-        existing.status = "generated"
-        existing.payload = payload
-        existing.qr_payload = f"IRN:{irn}|INV:{invoice.invoice_number}|AMT:{invoice.total}"
-        existing.acknowledgement_number = f"ACK{irn[:12]}"
-        existing.acknowledgement_date = datetime.now(timezone.utc)
-        existing.error = None
-        record = existing
-    else:
-        record = EInvoice(
-            tenant_id=user.tenant_id,
-            created_by_id=user.id,
-            invoice_id=invoice.id,
-            irn=irn,
-            status="generated",
-            payload=payload,
-            qr_payload=f"IRN:{irn}|INV:{invoice.invoice_number}|AMT:{invoice.total}",
-            acknowledgement_number=f"ACK{irn[:12]}",
-            acknowledgement_date=datetime.now(timezone.utc),
-        )
-        db.add(record)
-    await enqueue_outbox(
-        db,
-        tenant_id=user.tenant_id,
-        event_type="einvoice.generated",
-        aggregate_type="einvoice",
-        aggregate_id=invoice.id,
-        payload={"irn": irn, "invoice_number": invoice.invoice_number},
-    )
-    await db.flush()
-    return record
+    """Fail closed until a real authorised IRP transport is configured.
 
+    A locally generated hash is not an IRN and a synthetic acknowledgement
+    must never be presented as a successfully registered e-invoice.
+    """
+    raise ConflictError(
+        "Live GST IRP submission is not configured. No IRN or acknowledgement "
+        "was generated; configure and verify an authorised IRP adapter first."
+    )
 
 async def cancel_e_invoice(
     db: AsyncSession, user: User, e_invoice_id: UUID, *, reason: str
