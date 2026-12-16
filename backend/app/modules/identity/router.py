@@ -112,7 +112,7 @@ def _set_auth_cookies(response: Response, refresh_token: str, csrf_token: str) -
         max_age=settings.REFRESH_TOKEN_EXPIRE_DAYS * 86400,
         httponly=True,
         secure=settings.cookie_secure,
-        samesite=settings.COOKIE_SAME_SITE,
+        samesite=settings.cookie_samesite,
         path="/",
     )
     response.set_cookie(
@@ -121,14 +121,24 @@ def _set_auth_cookies(response: Response, refresh_token: str, csrf_token: str) -
         max_age=settings.REFRESH_TOKEN_EXPIRE_DAYS * 86400,
         httponly=False,
         secure=settings.cookie_secure,
-        samesite=settings.COOKIE_SAME_SITE,
+        samesite=settings.cookie_samesite,
         path="/",
     )
 
 
 def _clear_auth_cookies(response: Response) -> None:
-    response.delete_cookie(settings.REFRESH_COOKIE_NAME, path="/")
-    response.delete_cookie(settings.CSRF_COOKIE_NAME, path="/")
+    response.delete_cookie(
+        settings.REFRESH_COOKIE_NAME,
+        path="/",
+        secure=settings.cookie_secure,
+        samesite=settings.cookie_samesite,
+    )
+    response.delete_cookie(
+        settings.CSRF_COOKIE_NAME,
+        path="/",
+        secure=settings.cookie_secure,
+        samesite=settings.cookie_samesite,
+    )
 
 
 def _require_csrf(request: Request) -> None:

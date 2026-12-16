@@ -29,6 +29,19 @@ const CallAssessmentsPage = lazy(() => import('./pages/resources/crm').then((mod
 const SocialAccountsPage = lazy(() => import('./pages/resources/crm').then((module) => ({ default: module.SocialAccountsPage })))
 const SocialPostsPage = lazy(() => import('./pages/resources/crm').then((module) => ({ default: module.SocialPostsPage })))
 const PipelineReportPage = lazy(() => import('./pages/resources/crm').then((module) => ({ default: module.PipelineReportPage })))
+const PipelineBoardPage = lazy(() => import('./pages/resources/crm').then((module) => ({ default: module.PipelineBoardPage })))
+const PipelineConfigPage = lazy(() => import('./pages/resources/crm').then((module) => ({ default: module.PipelineConfigPage })))
+const WorkQueuePage = lazy(() => import('./pages/resources/crm').then((module) => ({ default: module.WorkQueuePage })))
+const DuplicatesPage = lazy(() => import('./pages/resources/crm').then((module) => ({ default: module.DuplicatesPage })))
+const ConsentLedgerPage = lazy(() => import('./pages/resources/crm').then((module) => ({ default: module.ConsentLedgerPage })))
+const CrmReportsPage = lazy(() => import('./pages/resources/crm').then((module) => ({ default: module.CrmReportsPage })))
+const TerritoriesPage = lazy(() => import('./pages/resources/crm').then((module) => ({ default: module.TerritoriesPage })))
+const QuotasPage = lazy(() => import('./pages/resources/crm').then((module) => ({ default: module.QuotasPage })))
+const CommissionRulesPage = lazy(() => import('./pages/resources/crm').then((module) => ({ default: module.CommissionRulesPage })))
+const CommissionsPage = lazy(() => import('./pages/resources/crm').then((module) => ({ default: module.CommissionsPage })))
+const JourneysPage = lazy(() => import('./pages/resources/crm').then((module) => ({ default: module.JourneysPage })))
+const JourneyEnrollmentsPage = lazy(() => import('./pages/resources/crm').then((module) => ({ default: module.JourneyEnrollmentsPage })))
+const EmailEventsPage = lazy(() => import('./pages/resources/crm').then((module) => ({ default: module.EmailEventsPage })))
 
 const CategoriesPage = lazy(() => import('./pages/resources/inventory').then((module) => ({ default: module.CategoriesPage })))
 const ProductsPage = lazy(() => import('./pages/resources/inventory').then((module) => ({ default: module.ProductsPage })))
@@ -252,6 +265,19 @@ export default function App() {
           <Route path="/crm/social/accounts" element={<Page><SocialAccountsPage /></Page>} />
           <Route path="/crm/social/posts" element={<Page><SocialPostsPage /></Page>} />
           <Route path="/crm/pipeline-report" element={<Page><PipelineReportPage /></Page>} />
+          <Route path="/crm/pipeline" element={<Page><PipelineBoardPage /></Page>} />
+          <Route path="/crm/pipeline-config" element={<Page><PipelineConfigPage /></Page>} />
+          <Route path="/crm/work-queue" element={<Page><WorkQueuePage /></Page>} />
+          <Route path="/crm/duplicates" element={<Page><DuplicatesPage /></Page>} />
+          <Route path="/crm/consent" element={<Page><ConsentLedgerPage /></Page>} />
+          <Route path="/crm/reports" element={<Page><CrmReportsPage /></Page>} />
+          <Route path="/crm/territories" element={<Page><TerritoriesPage /></Page>} />
+          <Route path="/crm/quotas" element={<Page><QuotasPage /></Page>} />
+          <Route path="/crm/commission-rules" element={<Page><CommissionRulesPage /></Page>} />
+          <Route path="/crm/commissions" element={<Page><CommissionsPage /></Page>} />
+          <Route path="/crm/journeys" element={<Page><JourneysPage /></Page>} />
+          <Route path="/crm/journey-enrollments" element={<Page><JourneyEnrollmentsPage /></Page>} />
+          <Route path="/crm/email-events" element={<Page><EmailEventsPage /></Page>} />
 
           <Route path="/sales/orders" element={<Page><SalesOrdersPage /></Page>} />
           <Route path="/sales/customers" element={<Page><CustomersPage /></Page>} />

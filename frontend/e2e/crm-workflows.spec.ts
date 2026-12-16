@@ -9,6 +9,19 @@ const ROUTES = [
   ['/crm/social/accounts', 'Social accounts'],
   ['/crm/social/posts', 'Social publishing'],
   ['/crm/pipeline-report', 'Pipeline report'],
+  ['/crm/pipeline', 'Pipeline board'],
+  ['/crm/pipeline-config', 'Pipeline configuration'],
+  ['/crm/work-queue', 'Activity work queue'],
+  ['/crm/duplicates', 'Duplicates'],
+  ['/crm/consent', 'Consent ledger'],
+  ['/crm/reports', 'CRM reports'],
+  ['/crm/territories', 'Territories'],
+  ['/crm/quotas', 'Quotas'],
+  ['/crm/commission-rules', 'Commission rules'],
+  ['/crm/commissions', 'Commissions'],
+  ['/crm/journeys', 'Customer journeys'],
+  ['/crm/journey-enrollments', 'Journey enrollments'],
+  ['/crm/email-events', 'Email events'],
 ]
 
 test('CRM workflow screens open instead of falling through to 404', async ({ page }) => {

@@ -119,9 +119,15 @@ class Settings(BaseSettings):
 
     @property
     def cookie_secure(self) -> bool:
-        if self.COOKIE_SAME_SITE == "none":
-            return True
-        return self.ENVIRONMENT not in {"development", "test"}
+        if self.ENVIRONMENT in {"development", "test"}:
+            return False
+        return True
+
+    @property
+    def cookie_samesite(self) -> str:
+        if self.ENVIRONMENT in {"development", "test"}:
+            return "lax"
+        return self.COOKIE_SAME_SITE
 
     @field_validator("DATABASE_URL")
     @classmethod

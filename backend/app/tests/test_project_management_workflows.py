@@ -610,12 +610,24 @@ async def test_import_stage_approve_commit_rollback_and_notifications(client, au
     rolled_back = await client.post(f"{BASE}/imports/{batch_id}/rollback", headers=auth, json={})
     assert rolled_back.status_code == 200, rolled_back.text
 
+    wa_phone = "+9198" + str(int(marker, 16))[-8:].zfill(8)
+    consent_contact = await client.post(
+        "/api/v1/crm/contacts",
+        headers=auth,
+        json={
+            "first_name": "Notification",
+            "last_name": marker,
+            "phone": wa_phone,
+            "whatsapp_opt_in": True,
+        },
+    )
+    assert consent_contact.status_code == 201, consent_contact.text
     notification = await client.post(
         f"{BASE}/notifications",
         headers=auth,
         json={
             "channel": "whatsapp",
-            "to": "+911234567890",
+            "to": wa_phone,
             "template": "status_update",
             "body": "Status published",
             "entity_type": "project",

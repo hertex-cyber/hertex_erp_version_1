@@ -63,6 +63,18 @@ async def test_lead_conversion_and_deal_win_emit_facts(client, auth):
     assert result["lead_id"] == lead_id
     assert result["company_id"] and result["contact_id"]
 
+    activity = await client.post(
+        "/api/v1/crm/activities",
+        headers=auth,
+        json={
+            "subject": "Discovery call",
+            "activity_type": "call",
+            "related_entity": "deal",
+            "related_id": result["deal_id"],
+        },
+    )
+    assert activity.status_code == 201, activity.text
+
     won = await client.post(
         f"/api/v1/crm/deals/{result['deal_id']}/win",
         headers=auth,

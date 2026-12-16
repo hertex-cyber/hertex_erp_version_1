@@ -1,30 +1,45 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import {
   Activity,
+  ArrowDown,
+  ArrowRight,
+  ArrowUp,
   Award,
+  Ban,
   BarChart3,
   Building2,
   CheckCircle2,
+  Clock3,
   Contact as ContactIcon,
   Handshake,
   Inbox,
+  Layers,
+  ListChecks,
+  Mail,
+  Map as MapIcon,
   MessageSquare,
   RefreshCw,
   Send,
+  ShieldCheck,
+  SlidersHorizontal,
   Sparkles,
   Target,
+  Wallet,
+  Workflow,
+  XCircle,
 } from 'lucide-react'
 import ResourcePage from '../../components/ResourcePage'
+import { RemoteSelect } from '../../components/Form'
 import { Money, Primary, Ref, Status, TypeBadge } from '../../components/cells'
 import { api, apiErrorMessage } from '../../lib/api'
-import { dateLabel } from '../../lib/format'
+import { dateLabel, dateTimeLabel, num, pct } from '../../lib/format'
 import { useAuth } from '../../store/auth'
 import { toast } from '../../store/toast'
-import { KpiCard, LoadingBlock, PageHeader, SectionCard } from '../../components/ui'
+import { EmptyState, KpiCard, LoadingBlock, Modal, PageHeader, SectionCard, Spinner } from '../../components/ui'
 
-async function postAction(path, successTitle, successMessage) {
+async function postAction(path, successTitle, successMessage, payload = {}) {
   try {
-    await api.post(path, {})
+    await api.post(path, payload)
     toast.success(successTitle, successMessage)
     return true
   } catch (error) {
@@ -111,62 +126,147 @@ const LEAD_STATUSES = ['new', 'contacted', 'qualified', 'proposal', 'negotiation
 
 export function LeadsPage() {
   const can = useAuth((state) => state.can)
+  const [scoreLead, setScoreLead] = useState(null)
+  const [scoreData, setScoreData] = useState(null)
+  const [scoreLoading, setScoreLoading] = useState(false)
+
+  const openScore = async (row) => {
+    setScoreLead(row)
+    setScoreData(null)
+    setScoreLoading(true)
+    try {
+      const { data } = await api.get(`/crm/leads/${row.id}/score-explanation`)
+      setScoreData(data)
+    } catch (error) {
+      toast.error('Could not load score explanation', apiErrorMessage(error))
+    } finally {
+      setScoreLoading(false)
+    }
+  }
+
   return (
-    <ResourcePage
-      eyebrow="Relationships"
-      title="Leads"
-      description="Capture intent early, score it, and keep the next follow-up visible."
-      endpoint="/crm/leads"
-      permission="crm.lead"
-      createLabel="New lead"
-      searchPlaceholder="Search leads, companies…"
-      emptyIcon={Target}
-      emptyTitle="No leads captured"
-      filters={[
-        { name: 'status', label: 'All statuses', options: LEAD_STATUSES },
-        { name: 'source', label: 'All sources', options: LEAD_SOURCES },
-      ]}
-      columns={[
-        { key: 'name', label: 'Lead', render: (row) => <Primary title={row.name} subtitle={row.company_name || row.email || '—'} /> },
-        { key: 'source', label: 'Source', render: (row) => <TypeBadge value={row.source} /> },
-        { key: 'status', label: 'Status', render: (row) => <Status value={row.status} /> },
-        { key: 'score', label: 'Score', align: 'right', render: (row) => <span className="font-bold tabular-nums text-ink">{row.score ?? 0}<span className="ml-1 text-[10px] font-semibold text-muted">{row.score_grade || ''}</span></span> },
-        { key: 'estimated_value', label: 'Est. value', align: 'right', render: (row) => <Money value={row.estimated_value} /> },
-        { key: 'next_follow_up', label: 'Next follow-up', render: (row) => dateLabel(row.next_follow_up) },
-        { key: 'whatsapp_opt_in', label: 'WhatsApp', render: (row) => <Status value={row.consent_source ? 'verified' : row.whatsapp_opt_in ? 'active' : 'inactive'} /> },
-      ]}
-      fields={[
-        { name: 'name', label: 'Lead name', required: true, colSpan: 2 },
-        { name: 'company_name', label: 'Company' },
-        { name: 'owner_id', label: 'Owner', type: 'reference', lookup: 'users' },
-        { name: 'email', label: 'Email', type: 'email' },
-        { name: 'phone', label: 'Phone' },
-        { name: 'source', label: 'Source', type: 'select', options: LEAD_SOURCES, default: 'manual', required: true },
-        { name: 'status', label: 'Status', type: 'select', options: LEAD_STATUSES, default: 'new', required: true },
-        { name: 'estimated_value', label: 'Estimated value', type: 'number', default: 0 },
-        { name: 'next_follow_up', label: 'Next follow-up', type: 'date' },
-        { name: 'whatsapp_opt_in', label: 'WhatsApp opt-in', type: 'checkbox' },
-        { name: 'notes', label: 'Notes', type: 'textarea', colSpan: 2 },
-      ]}
-      rowActions={[
-        {
-          label: 'Rescore',
-          icon: RefreshCw,
-          show: () => can('crm.lead.rescore'),
-          onClick: async (row, { reload }) => {
-            if (await postAction(`/crm/leads/${row.id}/rescore`, 'Lead rescored', 'The score explanation has been refreshed.')) reload()
+    <>
+      <ResourcePage
+        eyebrow="Relationships"
+        title="Leads"
+        description="Capture intent early, score it, and keep the next follow-up visible."
+        endpoint="/crm/leads"
+        permission="crm.lead"
+        createLabel="New lead"
+        searchPlaceholder="Search leads, companies…"
+        emptyIcon={Target}
+        emptyTitle="No leads captured"
+        filters={[
+          { name: 'status', label: 'All statuses', options: LEAD_STATUSES },
+          { name: 'source', label: 'All sources', options: LEAD_SOURCES },
+        ]}
+        columns={[
+          { key: 'name', label: 'Lead', render: (row) => <Primary title={row.name} subtitle={row.company_name || row.email || '—'} /> },
+          { key: 'source', label: 'Source', render: (row) => <TypeBadge value={row.source} /> },
+          { key: 'status', label: 'Status', render: (row) => <Status value={row.status} /> },
+          { key: 'score', label: 'Score', align: 'right', render: (row) => <span className="font-bold tabular-nums text-ink">{row.score ?? 0}<span className="ml-1 text-[10px] font-semibold text-muted">{row.score_grade || ''}</span></span> },
+          { key: 'estimated_value', label: 'Est. value', align: 'right', render: (row) => <Money value={row.estimated_value} /> },
+          { key: 'next_follow_up', label: 'Next follow-up', render: (row) => dateLabel(row.next_follow_up) },
+          { key: 'whatsapp_opt_in', label: 'WhatsApp', render: (row) => <Status value={row.consent_source ? 'verified' : row.whatsapp_opt_in ? 'active' : 'inactive'} /> },
+        ]}
+        fields={[
+          { name: 'name', label: 'Lead name', required: true, colSpan: 2 },
+          { name: 'company_name', label: 'Company' },
+          { name: 'owner_id', label: 'Owner', type: 'reference', lookup: 'users' },
+          { name: 'email', label: 'Email', type: 'email' },
+          { name: 'phone', label: 'Phone' },
+          { name: 'source', label: 'Source', type: 'select', options: LEAD_SOURCES, default: 'manual', required: true },
+          { name: 'status', label: 'Status', type: 'select', options: LEAD_STATUSES, default: 'new', required: true },
+          { name: 'estimated_value', label: 'Estimated value', type: 'number', default: 0 },
+          { name: 'next_follow_up', label: 'Next follow-up', type: 'date' },
+          { name: 'whatsapp_opt_in', label: 'WhatsApp opt-in', type: 'checkbox' },
+          { name: 'notes', label: 'Notes', type: 'textarea', colSpan: 2 },
+        ]}
+        rowActions={[
+          {
+            label: 'Score explanation',
+            icon: Sparkles,
+            show: () => can('crm.score.read'),
+            onClick: openScore,
           },
-        },
-        {
-          label: 'Convert',
-          icon: Handshake,
-          show: (row) => can('crm.lead.convert') && !row.converted_deal_id && !['won', 'lost', 'converted'].includes(row.status),
-          onClick: async (row, { reload }) => {
-            if (await postAction(`/crm/leads/${row.id}/convert`, 'Lead converted', 'A deal, company and contact were created.')) reload()
+          {
+            label: 'Rescore',
+            icon: RefreshCw,
+            show: () => can('crm.lead.rescore'),
+            onClick: async (row, { reload }) => {
+              if (await postAction(`/crm/leads/${row.id}/rescore`, 'Lead rescored', 'The score explanation has been refreshed.')) reload()
+            },
           },
-        },
-      ]}
-    />
+          {
+            label: 'Convert',
+            icon: Handshake,
+            show: (row) => can('crm.lead.convert') && !row.converted_deal_id && !['won', 'lost', 'converted'].includes(row.status),
+            onClick: async (row, { reload }) => {
+              if (await postAction(`/crm/leads/${row.id}/convert`, 'Lead converted', 'A deal, company and contact were created.')) reload()
+            },
+          },
+        ]}
+      />
+      <Modal
+        open={Boolean(scoreLead)}
+        onClose={() => setScoreLead(null)}
+        title="Lead score explanation"
+        description={scoreLead ? `${scoreLead.name} · explainable scoring` : ''}
+        size="md"
+      >
+        {scoreLoading ? (
+          <div className="flex items-center gap-2 py-8 text-sm text-muted">
+            <Spinner className="h-4 w-4" /> Loading score explanation…
+          </div>
+        ) : scoreData ? (
+          <div className="space-y-5">
+            <div className="grid grid-cols-3 gap-3">
+              <div className="rounded-xl border border-line p-3">
+                <p className="text-[10px] font-bold uppercase tracking-wider text-muted">Score</p>
+                <p className="display mt-1 text-2xl font-semibold text-ink">{scoreData.score}</p>
+              </div>
+              <div className="rounded-xl border border-line p-3">
+                <p className="text-[10px] font-bold uppercase tracking-wider text-muted">Grade</p>
+                <p className="display mt-1 text-2xl font-semibold text-ink">{scoreData.grade || '—'}</p>
+              </div>
+              <div className="rounded-xl border border-line p-3">
+                <p className="text-[10px] font-bold uppercase tracking-wider text-muted">Model</p>
+                <p className="mt-2 text-xs font-semibold text-ink-soft">{scoreData.model_version || '—'}</p>
+              </div>
+            </div>
+            <div>
+              <h3 className="mb-2 text-sm font-bold text-ink">Top factors</h3>
+              {scoreData.top_features?.length ? (
+                <ul className="space-y-2">
+                  {scoreData.top_features.map((feature, index) => (
+                    <li key={index} className="flex items-center justify-between gap-3 rounded-lg border border-line px-3 py-2 text-xs">
+                      <span className="font-semibold text-ink">{feature.label ?? feature.feature ?? feature.name ?? `Feature ${index + 1}`}</span>
+                      <span className="tabular-nums text-muted">{feature.contribution ?? feature.points ?? feature.value ?? feature.weight ?? '—'}</span>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="text-xs text-muted">No score factors recorded yet.</p>
+              )}
+            </div>
+            <div>
+              <h3 className="mb-2 text-sm font-bold text-ink">Score history</h3>
+              <div className="space-y-2">
+                {(scoreData.facts ?? []).map((fact) => (
+                  <div key={fact.id} className="flex items-center justify-between gap-3 rounded-lg border border-line px-3 py-2 text-xs">
+                    <span>{fact.model_version} · {fact.grade}</span>
+                    <span className="font-bold text-ink">{fact.score}</span>
+                    <span className="text-muted">{dateTimeLabel(fact.computed_at)}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        ) : (
+          <p className="py-6 text-sm text-muted">No explanation available.</p>
+        )}
+      </Modal>
+    </>
   )
 }
 
@@ -174,49 +274,163 @@ const DEAL_STAGES = ['qualification', 'proposal', 'negotiation', 'won', 'lost']
 
 export function DealsPage() {
   const can = useAuth((state) => state.can)
+  const [stages, setStages] = useState([])
+  const [loseTarget, setLoseTarget] = useState(null)
+  const [loseReason, setLoseReason] = useState('')
+  const [losing, setLosing] = useState(false)
+
+  useEffect(() => {
+    let active = true
+    api
+      .get('/crm/stages', { params: { size: 200 } })
+      .then(({ data }) => {
+        if (active) setStages(Array.isArray(data) ? data : data.items ?? [])
+      })
+      .catch(() => {})
+    return () => {
+      active = false
+    }
+  }, [])
+
+  const nextStageFor = (row) => {
+    const ordered = [...stages]
+      .filter((stage) => stage.is_active !== false)
+      .sort((left, right) => (left.sequence ?? 0) - (right.sequence ?? 0))
+    const current =
+      (row.stage_id && ordered.find((stage) => stage.id === row.stage_id)) ||
+      ordered.find((stage) => stage.code === row.stage)
+    if (!current) return null
+    return ordered.find((stage) => (stage.sequence ?? 0) > (current.sequence ?? 0) && !stage.is_won && !stage.is_lost) ?? null
+  }
+
+  const confirmLose = async () => {
+    if (!loseTarget || !loseReason.trim()) return
+    setLosing(true)
+    try {
+      const row = loseTarget.row
+      await api.post(`/crm/deals/${row.id}/lose`, { reason: loseReason.trim() })
+      toast.success('Deal marked lost', 'The lost reason was recorded and the pipeline was updated.')
+      loseTarget.reload?.()
+      setLoseTarget(null)
+      setLoseReason('')
+    } catch (error) {
+      toast.error('Could not mark deal lost', apiErrorMessage(error))
+    } finally {
+      setLosing(false)
+    }
+  }
+
   return (
-    <ResourcePage
-      eyebrow="Relationships"
-      title="Deals"
-      description="Pipeline by stage, value and confidence — the commercial forecast in one place."
-      endpoint="/crm/deals"
-      permission="crm.deal"
-      createLabel="New deal"
-      searchPlaceholder="Search deals…"
-      emptyIcon={Handshake}
-      emptyTitle="No deals in the pipeline"
-      filters={[{ name: 'stage', label: 'All stages', options: DEAL_STAGES }]}
-      columns={[
-        { key: 'name', label: 'Deal', render: (row) => <Primary title={row.name} subtitle={row.expected_close_date ? `Closes ${dateLabel(row.expected_close_date)}` : 'No close date'} /> },
-        { key: 'company_id', label: 'Company', render: (row) => <Ref lookup="companies" id={row.company_id} /> },
-        { key: 'stage', label: 'Stage', render: (row) => <Status value={row.stage} /> },
-        { key: 'amount', label: 'Amount', align: 'right', render: (row) => <Money value={row.amount} /> },
-        { key: 'weighted_amount', label: 'Weighted', align: 'right', render: (row) => <Money value={row.weighted_amount} /> },
-        { key: 'owner_id', label: 'Owner', render: (row) => <Ref lookup="users" id={row.owner_id} /> },
-      ]}
-      fields={[
-        { name: 'name', label: 'Deal name', required: true, colSpan: 2 },
-        { name: 'company_id', label: 'Company', type: 'reference', lookup: 'companies' },
-        { name: 'contact_id', label: 'Primary contact', type: 'reference', lookup: 'contacts' },
-        { name: 'lead_id', label: 'Source lead', type: 'reference', lookup: 'leads' },
-        { name: 'owner_id', label: 'Owner', type: 'reference', lookup: 'users' },
-        { name: 'stage', label: 'Stage', type: 'select', options: DEAL_STAGES, default: 'qualification', required: true },
-        { name: 'amount', label: 'Amount', type: 'number', default: 0 },
-        { name: 'probability', label: 'Probability %', type: 'number', default: 20, min: 0 },
-        { name: 'expected_close_date', label: 'Expected close', type: 'date' },
-        { name: 'notes', label: 'Notes', type: 'textarea', colSpan: 2 },
-      ]}
-      rowActions={[
-        {
-          label: 'Mark won',
-          icon: Award,
-          show: (row) => can('crm.deal.win') && !row.won_at && !row.lost_at,
-          onClick: async (row, { reload }) => {
-            if (await postAction(`/crm/deals/${row.id}/win`, 'Deal won', 'The pipeline and lead status were updated.')) reload()
+    <>
+      <ResourcePage
+        eyebrow="Relationships"
+        title="Deals"
+        description="Pipeline by stage, value and confidence — the commercial forecast in one place."
+        endpoint="/crm/deals"
+        permission="crm.deal"
+        createLabel="New deal"
+        searchPlaceholder="Search deals…"
+        emptyIcon={Handshake}
+        emptyTitle="No deals in the pipeline"
+        filters={[{ name: 'stage', label: 'All stages', options: DEAL_STAGES }]}
+        columns={[
+          { key: 'name', label: 'Deal', render: (row) => <Primary title={row.name} subtitle={row.expected_close_date ? `Closes ${dateLabel(row.expected_close_date)}` : 'No close date'} /> },
+          { key: 'company_id', label: 'Company', render: (row) => <Ref lookup="companies" id={row.company_id} /> },
+          { key: 'stage', label: 'Stage', render: (row) => <Status value={row.stage} /> },
+          { key: 'amount', label: 'Amount', align: 'right', render: (row) => <Money value={row.amount} /> },
+          { key: 'weighted_amount', label: 'Weighted', align: 'right', render: (row) => <Money value={row.weighted_amount} /> },
+          { key: 'owner_id', label: 'Owner', render: (row) => <Ref lookup="users" id={row.owner_id} /> },
+          { key: 'handoff_status', label: 'Sales handoff', render: (row) => <Status value={row.handoff_status || 'pending'} /> },
+        ]}
+        fields={[
+          { name: 'name', label: 'Deal name', required: true, colSpan: 2 },
+          { name: 'company_id', label: 'Company', type: 'reference', lookup: 'companies' },
+          { name: 'contact_id', label: 'Primary contact', type: 'reference', lookup: 'contacts' },
+          { name: 'lead_id', label: 'Source lead', type: 'reference', lookup: 'leads' },
+          { name: 'owner_id', label: 'Owner', type: 'reference', lookup: 'users' },
+          { name: 'stage', label: 'Stage', type: 'select', options: DEAL_STAGES, default: 'qualification', required: true },
+          { name: 'amount', label: 'Amount', type: 'number', default: 0 },
+          { name: 'probability', label: 'Probability %', type: 'number', default: 20, min: 0 },
+          { name: 'expected_close_date', label: 'Expected close', type: 'date' },
+          { name: 'next_step', label: 'Next step' },
+          { name: 'next_step_due', label: 'Next step due', type: 'date' },
+          { name: 'notes', label: 'Notes', type: 'textarea', colSpan: 2 },
+        ]}
+        rowActions={[
+          {
+            label: 'Advance stage',
+            icon: ArrowRight,
+            show: (row) => can('crm.deal.advance') && !row.won_at && !row.lost_at && Boolean(nextStageFor(row)),
+            onClick: async (row, { reload }) => {
+              const next = nextStageFor(row)
+              const payload = next.id ? { stage_id: next.id } : { stage: next.code }
+              if (await postAction(`/crm/deals/${row.id}/advance`, 'Deal advanced', `Moved to ${next.name || next.code}.`, payload)) reload()
+            },
           },
-        },
-      ]}
-    />
+          {
+            label: 'Mark won',
+            icon: Award,
+            show: (row) => can('crm.deal.win') && !row.won_at && !row.lost_at,
+            onClick: async (row, { reload }) => {
+              if (await postAction(`/crm/deals/${row.id}/win`, 'Deal won', 'The pipeline and lead status were updated.')) reload()
+            },
+          },
+          {
+            label: 'Mark lost',
+            icon: Ban,
+            tone: 'danger',
+            show: (row) => can('crm.deal.lose') && !row.won_at && !row.lost_at,
+            onClick: async (row, { reload }) => {
+              setLoseReason('')
+              setLoseTarget({ row, reload })
+            },
+          },
+          {
+            label: 'Handoff to Sales',
+            icon: Send,
+            show: (row) => can('crm.deal.handoff') && Boolean(row.won_at) && row.handoff_status !== 'completed',
+            onClick: async (row, { reload }) => {
+              if (await postAction(`/crm/deals/${row.id}/handoff`, 'Deal handed off', 'Customer and Sales handoff state updated.')) reload()
+            },
+          },
+          {
+            label: 'Reopen deal',
+            icon: RefreshCw,
+            show: (row) => can('crm.deal.reopen') && Boolean(row.won_at || row.lost_at),
+            onClick: async (row, { reload }) => {
+              if (await postAction(`/crm/deals/${row.id}/reopen`, 'Deal reopened', 'The deal is open again and commissions were reversed.')) reload()
+            },
+          },
+        ]}
+      />
+      <Modal
+        open={Boolean(loseTarget)}
+        onClose={() => !losing && setLoseTarget(null)}
+        title="Mark deal as lost"
+        description={loseTarget ? `${loseTarget.row.name} will be closed as lost.` : ''}
+        size="sm"
+        footer={
+          <>
+            <button type="button" className="btn-secondary" onClick={() => setLoseTarget(null)} disabled={losing}>
+              Cancel
+            </button>
+            <button type="button" className="btn-danger" onClick={confirmLose} disabled={losing || !loseReason.trim()}>
+              {losing && <Spinner className="h-4 w-4" />}
+              Mark lost
+            </button>
+          </>
+        }
+      >
+        <label className="label" htmlFor="lose-reason">Lost reason *</label>
+        <textarea
+          id="lose-reason"
+          className="input min-h-[100px] resize-y"
+          value={loseReason}
+          onChange={(event) => setLoseReason(event.target.value)}
+          placeholder="Why did this deal not close?"
+        />
+      </Modal>
+    </>
   )
 }
 
@@ -224,33 +438,114 @@ const ACTIVITY_TYPES = ['task', 'call', 'meeting', 'email', 'note']
 const RELATED_ENTITIES = ['company', 'contact', 'lead', 'deal', 'ticket', 'order']
 
 export function ActivitiesPage() {
+  const can = useAuth((state) => state.can)
+  const [completeTarget, setCompleteTarget] = useState(null)
+  const [outcome, setOutcome] = useState('')
+  const [completing, setCompleting] = useState(false)
+
+  const confirmComplete = async () => {
+    if (!completeTarget || !outcome.trim()) return
+    setCompleting(true)
+    try {
+      const row = completeTarget.row
+      await api.post(`/crm/activities/${row.id}/complete`, { outcome: outcome.trim() })
+      toast.success('Activity completed', 'Outcome, engagement timeline and lead score were updated.')
+      completeTarget.reload?.()
+      setCompleteTarget(null)
+      setOutcome('')
+    } catch (error) {
+      toast.error('Could not complete activity', apiErrorMessage(error))
+    } finally {
+      setCompleting(false)
+    }
+  }
+
   return (
-    <ResourcePage
-      eyebrow="Relationships"
-      title="Activities"
-      description="Calls, meetings and follow-ups linked to the records that matter."
-      endpoint="/crm/activities"
-      permission="crm.activity"
-      createLabel="New activity"
-      searchPlaceholder="Search activities…"
-      columns={[
-        { key: 'subject', label: 'Activity', render: (row) => <Primary title={row.subject} subtitle={row.related_entity ? `${row.related_entity} · ${String(row.related_id ?? '').slice(0, 8)}` : 'General'} /> },
-        { key: 'activity_type', label: 'Type', render: (row) => <TypeBadge value={row.activity_type} /> },
-        { key: 'due_at', label: 'Due', render: (row) => (row.due_at ? new Date(row.due_at).toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) : '—') },
-        { key: 'completed', label: 'Status', render: (row) => <Status value={row.completed ? 'done' : 'pending'} /> },
-        { key: 'owner_id', label: 'Owner', render: (row) => <Ref lookup="users" id={row.owner_id} /> },
-      ]}
-      fields={[
-        { name: 'subject', label: 'Subject', required: true, colSpan: 2 },
-        { name: 'activity_type', label: 'Type', type: 'select', options: ACTIVITY_TYPES, default: 'task' },
-        { name: 'owner_id', label: 'Owner', type: 'reference', lookup: 'users' },
-        { name: 'related_entity', label: 'Related to', type: 'select', options: RELATED_ENTITIES },
-        { name: 'related_id', label: 'Related record ID', help: 'Paste the record UUID if linking to a specific entity.' },
-        { name: 'due_at', label: 'Due at', type: 'datetime' },
-        { name: 'completed', label: 'Completed', type: 'checkbox' },
-        { name: 'notes', label: 'Notes', type: 'textarea', colSpan: 2 },
-      ]}
-    />
+    <>
+      <ResourcePage
+        eyebrow="Relationships"
+        title="Activities"
+        description="Calls, meetings and follow-ups linked to the records that matter."
+        endpoint="/crm/activities"
+        permission="crm.activity"
+        createLabel="New activity"
+        searchPlaceholder="Search activities…"
+        columns={[
+          { key: 'subject', label: 'Activity', render: (row) => <Primary title={row.subject} subtitle={row.related_entity ? `${row.related_entity} · ${String(row.related_id ?? '').slice(0, 8)}` : 'General'} /> },
+          { key: 'activity_type', label: 'Type', render: (row) => <TypeBadge value={row.activity_type} /> },
+          { key: 'due_at', label: 'Due', render: (row) => (row.due_at ? new Date(row.due_at).toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) : '—') },
+          { key: 'status', label: 'Status', render: (row) => <Status value={row.status || (row.completed ? 'completed' : 'planned')} /> },
+          { key: 'outcome', label: 'Outcome', render: (row) => row.outcome || '—' },
+          { key: 'owner_id', label: 'Owner', render: (row) => <Ref lookup="users" id={row.owner_id} /> },
+        ]}
+        fields={[
+          { name: 'subject', label: 'Subject', required: true, colSpan: 2 },
+          { name: 'activity_type', label: 'Type', type: 'select', options: ACTIVITY_TYPES, default: 'task' },
+          { name: 'owner_id', label: 'Owner', type: 'reference', lookup: 'users' },
+          { name: 'related_entity', label: 'Related to', type: 'select', options: RELATED_ENTITIES },
+          { name: 'related_id', label: 'Related record ID', help: 'Paste the record UUID if linking to a specific entity.' },
+          { name: 'due_at', label: 'Due at', type: 'datetime' },
+          { name: 'completed', label: 'Completed', type: 'checkbox' },
+          { name: 'notes', label: 'Notes', type: 'textarea', colSpan: 2 },
+        ]}
+        rowActions={[
+          {
+            label: 'Complete activity',
+            icon: CheckCircle2,
+            tone: 'positive',
+            show: (row) => can('crm.activity.complete') && !row.completed && row.status !== 'cancelled',
+            onClick: (row, { reload }) => {
+              setOutcome(row.outcome || '')
+              setCompleteTarget({ row, reload })
+            },
+          },
+          {
+            label: 'Cancel activity',
+            icon: XCircle,
+            tone: 'danger',
+            show: (row) => can('crm.activity.cancel') && !row.completed && row.status !== 'cancelled',
+            onClick: async (row, { reload }) => {
+              if (await postAction(`/crm/activities/${row.id}/cancel`, 'Activity cancelled', 'The activity was cancelled.')) reload()
+            },
+          },
+          {
+            label: 'Send reminder',
+            icon: Clock3,
+            show: (row) => can('crm.activity.remind') && !row.completed && row.status !== 'cancelled',
+            onClick: async (row, { reload }) => {
+              if (await postAction(`/crm/activities/${row.id}/remind`, 'Reminder queued', 'A reminder event was added to the outbox.')) reload()
+            },
+          },
+        ]}
+      />
+      <Modal
+        open={Boolean(completeTarget)}
+        onClose={() => !completing && setCompleteTarget(null)}
+        title="Complete activity"
+        description={completeTarget ? completeTarget.row.subject : ''}
+        size="sm"
+        footer={
+          <>
+            <button type="button" className="btn-secondary" onClick={() => setCompleteTarget(null)} disabled={completing}>
+              Cancel
+            </button>
+            <button type="button" className="btn-primary" onClick={confirmComplete} disabled={completing || !outcome.trim()}>
+              {completing && <Spinner className="h-4 w-4" />}
+              Complete activity
+            </button>
+          </>
+        }
+      >
+        <label className="label" htmlFor="activity-outcome">Outcome *</label>
+        <textarea
+          id="activity-outcome"
+          className="input min-h-[100px] resize-y"
+          value={outcome}
+          onChange={(event) => setOutcome(event.target.value)}
+          placeholder="What happened and what is the next step?"
+        />
+      </Modal>
+    </>
   )
 }
 
@@ -487,6 +782,1127 @@ export function PipelineReportPage() {
           </SectionCard>
         </div>
       )}
+    </>
+  )
+}
+
+export function PipelineBoardPage() {
+  const can = useAuth((state) => state.can)
+  const [stages, setStages] = useState([])
+  const [deals, setDeals] = useState([])
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState(null)
+  const [loseDeal, setLoseDeal] = useState(null)
+  const [loseReason, setLoseReason] = useState('')
+  const [losing, setLosing] = useState(false)
+
+  async function load() {
+    setLoading(true)
+    setError(null)
+    try {
+      const [stageResponse, dealResponse] = await Promise.all([
+        api.get('/crm/stages', { params: { size: 200 } }),
+        api.get('/crm/deals', { params: { size: 200 } }),
+      ])
+      const stageRows = Array.isArray(stageResponse.data) ? stageResponse.data : stageResponse.data.items ?? []
+      const dealRows = Array.isArray(dealResponse.data) ? dealResponse.data : dealResponse.data.items ?? []
+      setStages(stageRows)
+      setDeals(dealRows)
+    } catch (requestError) {
+      setError(apiErrorMessage(requestError, 'Unable to load the pipeline board.'))
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  useEffect(() => {
+    load()
+  }, [])
+
+  const orderedStages = useMemo(() => {
+    const active = stages
+      .filter((stage) => stage.is_active !== false)
+      .sort((left, right) => (left.sequence ?? 0) - (right.sequence ?? 0))
+    if (active.length) return active
+    return DEAL_STAGES.map((code, index) => ({
+      id: code,
+      code,
+      name: code.charAt(0).toUpperCase() + code.slice(1),
+      sequence: index,
+      is_won: code === 'won',
+      is_lost: code === 'lost',
+    }))
+  }, [stages])
+
+  const grouped = useMemo(() => {
+    const result = {}
+    for (const stage of orderedStages) {
+      result[stage.id ?? stage.code] = deals.filter(
+        (deal) =>
+          (stage.id && deal.stage_id === stage.id) ||
+          (!deal.stage_id && deal.stage === stage.code) ||
+          (deal.stage_id && stages.length === 0 && deal.stage === stage.code),
+      )
+    }
+    return result
+  }, [deals, orderedStages, stages.length])
+
+  const totalValue = deals
+    .filter((deal) => !deal.won_at && !deal.lost_at)
+    .reduce((sum, deal) => sum + Number(deal.amount || 0), 0)
+
+  const advanceDeal = async (deal, stage) => {
+    const index = orderedStages.findIndex((item) => (item.id ?? item.code) === (stage.id ?? stage.code))
+    const next = orderedStages.slice(index + 1).find((item) => !item.is_won && !item.is_lost)
+    if (!next) {
+      toast.info('No next stage', 'Configure another open stage in pipeline configuration.')
+      return
+    }
+    const payload = stages.length ? { stage_id: next.id } : { stage: next.code }
+    if (await postAction(`/crm/deals/${deal.id}/advance`, 'Deal advanced', `Moved to ${next.name || next.code}.`, payload)) load()
+  }
+
+  const markWon = async (deal) => {
+    if (await postAction(`/crm/deals/${deal.id}/win`, 'Deal won', 'The pipeline and lead status were updated.')) load()
+  }
+
+  const confirmLose = async () => {
+    if (!loseDeal || !loseReason.trim()) return
+    setLosing(true)
+    try {
+      await api.post(`/crm/deals/${loseDeal.id}/lose`, { reason: loseReason.trim() })
+      toast.success('Deal marked lost', 'The lost reason was recorded.')
+      setLoseDeal(null)
+      setLoseReason('')
+      load()
+    } catch (requestError) {
+      toast.error('Could not mark deal lost', apiErrorMessage(requestError))
+    } finally {
+      setLosing(false)
+    }
+  }
+
+  const handoffDeal = async (deal) => {
+    if (await postAction(`/crm/deals/${deal.id}/handoff`, 'Deal handed off', 'Customer and Sales handoff state updated.')) load()
+  }
+
+  const reopenDeal = async (deal) => {
+    if (await postAction(`/crm/deals/${deal.id}/reopen`, 'Deal reopened', 'The deal is open again and commissions were reversed.')) load()
+  }
+
+  return (
+    <>
+      <PageHeader
+        eyebrow="Relationships"
+        title="Pipeline board"
+        description="Drag-free Kanban view of deals by configured stage, with commercial actions at hand."
+      />
+      {loading ? (
+        <LoadingBlock label="Loading pipeline board…" />
+      ) : error ? (
+        <div className="card p-6 text-sm font-semibold text-rose-600">{error}</div>
+      ) : (
+        <div className="space-y-5">
+          <div className="grid gap-4 sm:grid-cols-3">
+            <KpiCard label="Open deals" value={deals.filter((deal) => !deal.won_at && !deal.lost_at).length} icon={Handshake} />
+            <KpiCard label="Open pipeline value" value={<Money value={totalValue} />} icon={BarChart3} tone="gold" />
+            <KpiCard label="Stages" value={orderedStages.length} icon={SlidersHorizontal} tone="sky" />
+          </div>
+          <div className="flex gap-4 overflow-x-auto pb-3">
+            {orderedStages.map((stage) => {
+              const stageDeals = grouped[stage.id ?? stage.code] ?? []
+              const stageValue = stageDeals.reduce((sum, deal) => sum + Number(deal.amount || 0), 0)
+              const stageIndex = orderedStages.findIndex((item) => (item.id ?? item.code) === (stage.id ?? stage.code))
+              const hasNext = orderedStages.slice(stageIndex + 1).some((item) => !item.is_won && !item.is_lost)
+              return (
+                <div key={stage.id ?? stage.code} className="w-72 shrink-0 rounded-2xl border border-line bg-surface-2/60 p-3">
+                  <div className="mb-3 flex items-start justify-between gap-2 px-1">
+                    <div>
+                      <p className="text-sm font-bold text-ink">{stage.name || stage.code}</p>
+                      <p className="text-[11px] text-muted">{stageDeals.length} deals · <Money value={stageValue} /></p>
+                    </div>
+                    {stage.is_won && <Status value="won" />}
+                    {stage.is_lost && <Status value="lost" />}
+                  </div>
+                  <div className="space-y-3">
+                    {stageDeals.map((deal) => (
+                      <article key={deal.id} className="card p-3">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <p className="truncate text-sm font-bold text-ink">{deal.name}</p>
+                            <p className="mt-0.5 truncate text-[11px] text-muted"><Ref lookup="companies" id={deal.company_id} /></p>
+                          </div>
+                          <Money value={deal.amount} className="text-xs" />
+                        </div>
+                        <div className="mt-2 flex items-center justify-between gap-2 text-[11px] text-muted">
+                          <Ref lookup="users" id={deal.owner_id} />
+                          <span>{deal.expected_close_date ? dateLabel(deal.expected_close_date) : 'No close date'}</span>
+                        </div>
+                        <div className="mt-3 flex flex-wrap gap-1.5">
+                          {!deal.won_at && !deal.lost_at && (
+                            <>
+                              {can('crm.deal.advance') && hasNext && (
+                                <button type="button" className="btn-secondary px-2 py-1 text-[11px]" onClick={() => advanceDeal(deal, stage)}>
+                                  <ArrowRight size={12} /> Advance
+                                </button>
+                              )}
+                              {can('crm.deal.win') && (
+                                <button type="button" className="btn-secondary px-2 py-1 text-[11px] text-emerald-700" onClick={() => markWon(deal)}>
+                                  <Award size={12} /> Win
+                                </button>
+                              )}
+                              {can('crm.deal.lose') && (
+                                <button type="button" className="btn-secondary px-2 py-1 text-[11px] text-rose-600" onClick={() => { setLoseReason(''); setLoseDeal(deal) }}>
+                                  <Ban size={12} /> Lose
+                                </button>
+                              )}
+                            </>
+                          )}
+                          {deal.won_at && can('crm.deal.handoff') && deal.handoff_status !== 'completed' && (
+                            <button type="button" className="btn-secondary px-2 py-1 text-[11px]" onClick={() => handoffDeal(deal)}>
+                              <Send size={12} /> Handoff
+                            </button>
+                          )}
+                          {(deal.won_at || deal.lost_at) && can('crm.deal.reopen') && (
+                            <button type="button" className="btn-secondary px-2 py-1 text-[11px]" onClick={() => reopenDeal(deal)}>
+                              <RefreshCw size={12} /> Reopen
+                            </button>
+                          )}
+                        </div>
+                      </article>
+                    ))}
+                    {!stageDeals.length && (
+                      <p className="rounded-xl border border-dashed border-line px-3 py-6 text-center text-[11px] text-muted">No deals in this stage.</p>
+                    )}
+                  </div>
+                </div>
+              )
+            })}
+          </div>
+        </div>
+      )}
+      <Modal
+        open={Boolean(loseDeal)}
+        onClose={() => !losing && setLoseDeal(null)}
+        title="Mark deal as lost"
+        description={loseDeal ? loseDeal.name : ''}
+        size="sm"
+        footer={
+          <>
+            <button type="button" className="btn-secondary" onClick={() => setLoseDeal(null)} disabled={losing}>Cancel</button>
+            <button type="button" className="btn-danger" onClick={confirmLose} disabled={losing || !loseReason.trim()}>
+              {losing && <Spinner className="h-4 w-4" />}
+              Mark lost
+            </button>
+          </>
+        }
+      >
+        <label className="label" htmlFor="board-lose-reason">Lost reason *</label>
+        <textarea
+          id="board-lose-reason"
+          className="input min-h-[100px] resize-y"
+          value={loseReason}
+          onChange={(event) => setLoseReason(event.target.value)}
+          placeholder="Why did this deal not close?"
+        />
+      </Modal>
+    </>
+  )
+}
+
+export function PipelineConfigPage() {
+  const [stages, setStages] = useState([])
+
+  const ordered = () => [...stages].sort((left, right) => (left.sequence ?? 0) - (right.sequence ?? 0))
+
+  const moveStage = async (row, direction, reload) => {
+    const list = ordered()
+    const index = list.findIndex((stage) => stage.id === row.id)
+    const targetIndex = index + direction
+    if (index < 0 || targetIndex < 0 || targetIndex >= list.length) return
+    const next = [...list]
+    const [item] = next.splice(index, 1)
+    next.splice(targetIndex, 0, item)
+    try {
+      await api.post('/crm/stages/reorder', { stage_ids: next.map((stage) => stage.id) })
+      toast.success('Pipeline order updated', 'Stage sequence was saved.')
+      reload()
+    } catch (error) {
+      toast.error('Could not reorder stages', apiErrorMessage(error))
+    }
+  }
+
+  return (
+    <ResourcePage
+      eyebrow="Relationships"
+      title="Pipeline configuration"
+      description="Configure deal stages, probabilities and sequence used by the pipeline board and advance rules."
+      endpoint="/crm/stages"
+      permission="crm.stage"
+      createLabel="New stage"
+      searchPlaceholder="Search stages…"
+      emptyIcon={SlidersHorizontal}
+      emptyTitle="No stages configured"
+      columns={[
+        { key: 'sequence', label: 'Order', align: 'right', render: (row) => row.sequence },
+        { key: 'name', label: 'Stage', render: (row) => <Primary title={row.name} subtitle={row.code} /> },
+        { key: 'probability_default', label: 'Default probability', align: 'right', render: (row) => `${row.probability_default ?? 0}%` },
+        { key: 'is_won', label: 'Closing role', render: (row) => <Status value={row.is_won ? 'won' : row.is_lost ? 'lost' : row.is_active === false ? 'inactive' : 'open'} /> },
+      ]}
+      fields={[
+        { name: 'name', label: 'Stage name', required: true },
+        { name: 'code', label: 'Stage code', required: true, help: 'Unique machine code, such as qualification.' },
+        { name: 'sequence', label: 'Sequence', type: 'number', required: true, default: 0, min: 0 },
+        { name: 'probability_default', label: 'Default probability %', type: 'number', default: 20, min: 0 },
+        { name: 'is_won', label: 'Won stage', type: 'checkbox' },
+        { name: 'is_lost', label: 'Lost stage', type: 'checkbox' },
+      ]}
+      onLoaded={(data) => setStages(Array.isArray(data) ? data : data.items ?? [])}
+      rowActions={[
+        {
+          label: 'Move stage earlier',
+          icon: ArrowUp,
+          show: (row) => ordered().findIndex((stage) => stage.id === row.id) > 0,
+          onClick: (row, { reload }) => moveStage(row, -1, reload),
+        },
+        {
+          label: 'Move stage later',
+          icon: ArrowDown,
+          show: (row) => {
+            const list = ordered()
+            const index = list.findIndex((stage) => stage.id === row.id)
+            return index >= 0 && index < list.length - 1
+          },
+          onClick: (row, { reload }) => moveStage(row, 1, reload),
+        },
+      ]}
+    />
+  )
+}
+
+export function WorkQueuePage() {
+  const can = useAuth((state) => state.can)
+  const [queue, setQueue] = useState(null)
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState(null)
+  const [completeTarget, setCompleteTarget] = useState(null)
+  const [outcome, setOutcome] = useState('')
+  const [saving, setSaving] = useState(false)
+
+  async function load() {
+    setLoading(true)
+    setError(null)
+    try {
+      const { data } = await api.get('/crm/activities/work-queue')
+      setQueue(data)
+    } catch (requestError) {
+      setError(apiErrorMessage(requestError, 'Unable to load the activity work queue.'))
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  useEffect(() => {
+    load()
+  }, [])
+
+  const complete = async () => {
+    if (!completeTarget || !outcome.trim()) return
+    setSaving(true)
+    try {
+      await api.post(`/crm/activities/${completeTarget.id}/complete`, { outcome: outcome.trim() })
+      toast.success('Activity completed', 'Outcome and engagement timeline were updated.')
+      setCompleteTarget(null)
+      setOutcome('')
+      load()
+    } catch (requestError) {
+      toast.error('Could not complete activity', apiErrorMessage(requestError))
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const cancel = async (activity) => {
+    if (await postAction(`/crm/activities/${activity.id}/cancel`, 'Activity cancelled', 'The activity was cancelled.')) load()
+  }
+
+  const remind = async (activity) => {
+    if (await postAction(`/crm/activities/${activity.id}/remind`, 'Reminder queued', 'A reminder event was added to the outbox.')) load()
+  }
+
+  const renderItems = (items, title, tone) => (
+    <SectionCard title={title} description={`${items?.length ?? 0} activities need attention.`}>
+      <div className="divide-y divide-line">
+        {(items ?? []).map((activity) => (
+          <div key={activity.id} className="flex flex-col gap-3 px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
+            <div className="min-w-0">
+              <p className="font-semibold text-ink">{activity.subject}</p>
+              <p className="mt-0.5 text-xs text-muted">
+                {activity.activity_type} · due {dateTimeLabel(activity.due_at)}
+                {activity.related_entity ? ` · ${activity.related_entity} ${String(activity.related_id ?? '').slice(0, 8)}` : ''}
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {can('crm.activity.complete') && (
+                <button type="button" className="btn-secondary px-3 py-1.5 text-xs text-emerald-700" onClick={() => { setOutcome(activity.outcome || ''); setCompleteTarget(activity) }}>
+                  <CheckCircle2 size={14} /> Complete
+                </button>
+              )}
+              {can('crm.activity.remind') && (
+                <button type="button" className="btn-secondary px-3 py-1.5 text-xs" onClick={() => remind(activity)}>
+                  <Clock3 size={14} /> Remind
+                </button>
+              )}
+              {can('crm.activity.cancel') && (
+                <button type="button" className="btn-secondary px-3 py-1.5 text-xs text-rose-600" onClick={() => cancel(activity)}>
+                  <XCircle size={14} /> Cancel
+                </button>
+              )}
+            </div>
+          </div>
+        ))}
+        {!items?.length && (
+          <p className={`px-5 py-8 text-center text-sm ${tone === 'danger' ? 'text-emerald-700' : 'text-muted'}`}>Nothing here right now.</p>
+        )}
+      </div>
+    </SectionCard>
+  )
+
+  return (
+    <>
+      <PageHeader
+        eyebrow="Relationships"
+        title="Activity work queue"
+        description="Overdue and due-today follow-ups with one-click completion, reminders and cancellation."
+      />
+      {loading ? (
+        <LoadingBlock label="Loading work queue…" />
+      ) : error ? (
+        <div className="card p-6 text-sm font-semibold text-rose-600">{error}</div>
+      ) : (
+        <div className="space-y-5">
+          <div className="grid gap-4 sm:grid-cols-3">
+            <KpiCard label="Overdue" value={queue?.overdue_count ?? 0} icon={Clock3} tone="gold" />
+            <KpiCard label="Due today" value={queue?.due_today_count ?? 0} icon={ListChecks} tone="sky" />
+            <KpiCard label="Total in queue" value={queue?.items?.length ?? 0} icon={Activity} />
+          </div>
+          {renderItems(queue?.overdue, 'Overdue activities', 'danger')}
+          {renderItems(queue?.due_today, 'Due today', 'info')}
+        </div>
+      )}
+      <Modal
+        open={Boolean(completeTarget)}
+        onClose={() => !saving && setCompleteTarget(null)}
+        title="Complete activity"
+        description={completeTarget?.subject}
+        size="sm"
+        footer={
+          <>
+            <button type="button" className="btn-secondary" onClick={() => setCompleteTarget(null)} disabled={saving}>Cancel</button>
+            <button type="button" className="btn-primary" onClick={complete} disabled={saving || !outcome.trim()}>
+              {saving && <Spinner className="h-4 w-4" />}
+              Complete activity
+            </button>
+          </>
+        }
+      >
+        <label className="label" htmlFor="queue-outcome">Outcome *</label>
+        <textarea
+          id="queue-outcome"
+          className="input min-h-[100px] resize-y"
+          value={outcome}
+          onChange={(event) => setOutcome(event.target.value)}
+          placeholder="What was the outcome and next step?"
+        />
+      </Modal>
+    </>
+  )
+}
+
+function groupDuplicates(rows) {
+  const groups = new Map()
+  for (const row of rows) {
+    if (!row.dedupe_key) continue
+    if (!groups.has(row.dedupe_key)) groups.set(row.dedupe_key, [])
+    groups.get(row.dedupe_key).push(row)
+  }
+  return Array.from(groups.entries()).filter(([, items]) => items.length > 1)
+}
+
+export function DuplicatesPage() {
+  const can = useAuth((state) => state.can)
+  const [leadRows, setLeadRows] = useState([])
+  const [contactRows, setContactRows] = useState([])
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState(null)
+  const [merging, setMerging] = useState(null)
+
+  async function load() {
+    setLoading(true)
+    setError(null)
+    try {
+      const [leadResponse, contactResponse] = await Promise.all([
+        api.get('/crm/leads/duplicates', { params: { size: 200 } }),
+        api.get('/crm/contacts/duplicates', { params: { size: 200 } }),
+      ])
+      setLeadRows(leadResponse.data.items ?? [])
+      setContactRows(contactResponse.data.items ?? [])
+    } catch (requestError) {
+      setError(apiErrorMessage(requestError, 'Unable to load duplicates.'))
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  useEffect(() => {
+    load()
+  }, [])
+
+  const merge = async (kind, primary, duplicates) => {
+    setMerging(`${kind}:${primary.id}`)
+    try {
+      const row = primary
+      for (const duplicate of duplicates) {
+        const path = kind === 'leads' ? `/crm/leads/${row.id}/merge` : `/crm/contacts/${row.id}/merge`
+        await api.post(path, { duplicate_id: duplicate.id })
+      }
+      toast.success('Duplicates merged', 'Records, activities and engagements were consolidated.')
+      load()
+    } catch (requestError) {
+      toast.error('Could not merge duplicates', apiErrorMessage(requestError))
+    } finally {
+      setMerging(null)
+    }
+  }
+
+  const renderGroups = (kind, groups, renderLabel, permission) => (
+    <SectionCard title={kind === 'leads' ? 'Lead duplicates' : 'Contact duplicates'} description="Choose the record to keep; matching records are merged into it.">
+      {groups.length ? (
+        <div className="divide-y divide-line">
+          {groups.map(([key, items]) => (
+            <div key={key} className="space-y-3 px-5 py-4">
+              <p className="font-mono text-[11px] text-muted">{key}</p>
+              {items.map((item) => {
+                const others = items.filter((other) => other.id !== item.id)
+                return (
+                  <div key={item.id} className="flex flex-col gap-3 rounded-xl border border-line p-3 sm:flex-row sm:items-center sm:justify-between">
+                    <div className="min-w-0">
+                      <p className="font-semibold text-ink">{renderLabel(item)}</p>
+                      <p className="mt-0.5 text-xs text-muted">{[item.email, item.phone].filter(Boolean).join(' · ') || 'No contact details'}</p>
+                    </div>
+                    {can(permission) && (
+                      <button
+                        type="button"
+                        className="btn-secondary px-3 py-1.5 text-xs"
+                        disabled={merging === `${kind}:${item.id}`}
+                        onClick={() => merge(kind, item, others)}
+                      >
+                        {merging === `${kind}:${item.id}` ? <Spinner className="h-3.5 w-3.5" /> : <Layers size={14} />}
+                        Keep this & merge {others.length}
+                      </button>
+                    )}
+                  </div>
+                )
+              })}
+            </div>
+          ))}
+        </div>
+      ) : (
+        <EmptyState compact icon={Layers} title={`No duplicate ${kind}`} description="Duplicate detection groups records with matching email or phone." />
+      )}
+    </SectionCard>
+  )
+
+  if (loading) return <LoadingBlock label="Loading duplicates…" />
+  if (error) return <div className="card p-6 text-sm font-semibold text-rose-600">{error}</div>
+
+  const leadGroups = groupDuplicates(leadRows)
+  const contactGroups = groupDuplicates(contactRows)
+  return (
+    <>
+      <PageHeader eyebrow="Relationships" title="Duplicates" description="Review duplicate leads and contacts and consolidate them safely." />
+      <div className="space-y-5">
+        {renderGroups('leads', leadGroups, (item) => item.name || item.email || item.phone || item.id, 'crm.lead.merge')}
+        {renderGroups('contacts', contactGroups, (item) => `${item.first_name ?? ''} ${item.last_name ?? ''}`.trim() || item.email || item.phone || item.id, 'crm.contact.merge')}
+      </div>
+    </>
+  )
+}
+
+export function ConsentLedgerPage() {
+  const can = useAuth((state) => state.can)
+  return (
+    <ResourcePage
+      eyebrow="Relationships"
+      title="Consent ledger"
+      description="Append-only consent capture, proof references and revocation history for every CRM subject."
+      endpoint="/crm/consent-records"
+      permission="crm.consent"
+      searchPlaceholder="Search consent source…"
+      emptyIcon={ShieldCheck}
+      emptyTitle="No consent records yet"
+      canCreate={false}
+      canEdit={false}
+      canDelete={false}
+      fields={[]}
+      filters={[
+        { name: 'status', label: 'All statuses', options: ['opted_in', 'opted_out', 'revoked', 'unknown'] },
+        { name: 'channel', label: 'All channels', options: ['whatsapp', 'email', 'sms', 'call'] },
+      ]}
+      columns={[
+        { key: 'subject_type', label: 'Subject', render: (row) => <Primary title={row.subject_type} subtitle={String(row.subject_id ?? '').slice(0, 8)} /> },
+        { key: 'channel', label: 'Channel', render: (row) => <TypeBadge value={row.channel} /> },
+        { key: 'status', label: 'Status', render: (row) => <Status value={row.status} /> },
+        { key: 'source', label: 'Source' },
+        { key: 'proof_ref', label: 'Proof' },
+        { key: 'captured_at', label: 'Captured', render: (row) => dateTimeLabel(row.captured_at) },
+        { key: 'revoked_at', label: 'Revoked', render: (row) => (row.revoked_at ? dateTimeLabel(row.revoked_at) : '—') },
+      ]}
+      rowActions={[
+        {
+          label: 'Revoke consent',
+          icon: Ban,
+          tone: 'danger',
+          show: (row) => can('crm.consent.revoke') && row.status === 'opted_in' && !row.revoked_at,
+          onClick: async (row, { reload }) => {
+            if (await postAction(`/crm/consent/${row.id}/revoke`, 'Consent revoked', 'A revocation record was appended to the ledger.')) reload()
+          },
+        },
+      ]}
+    />
+  )
+}
+
+export function CrmReportsPage() {
+  const [reports, setReports] = useState(null)
+  const [error, setError] = useState(null)
+
+  useEffect(() => {
+    let active = true
+    Promise.all([
+      api.get('/crm/reports/pipeline'),
+      api.get('/crm/reports/funnel'),
+      api.get('/crm/reports/attribution'),
+      api.get('/crm/reports/quotas'),
+      api.get('/crm/reports/commissions'),
+    ])
+      .then(([pipeline, funnel, attribution, quotas, commissions]) => {
+        if (!active) return
+        setReports({
+          pipeline: pipeline.data,
+          funnel: funnel.data,
+          attribution: attribution.data,
+          quotas: quotas.data,
+          commissions: commissions.data,
+        })
+      })
+      .catch((requestError) => {
+        if (active) setError(apiErrorMessage(requestError, 'Unable to load CRM reports.'))
+      })
+    return () => {
+      active = false
+    }
+  }, [])
+
+  const renderTable = (rows, columns) => (
+    <div className="overflow-x-auto">
+      <table className="w-full min-w-[560px] border-collapse text-sm">
+        <thead className="border-b border-line bg-surface-2/70">
+          <tr>
+            {columns.map((column) => (
+              <th key={column.key} className={`th ${column.align === 'right' ? 'text-right' : ''}`}>{column.label}</th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {(rows ?? []).map((row, index) => (
+            <tr key={row.id ?? row.quota_id ?? `${row.source ?? row.campaign ?? row.owner_id ?? 'row'}-${index}`} className="border-b border-line/70 last:border-0">
+              {columns.map((column) => (
+                <td key={column.key} className={`td ${column.align === 'right' ? 'text-right' : ''}`}>{column.render ? column.render(row) : row[column.key] ?? '—'}</td>
+              ))}
+            </tr>
+          ))}
+          {!rows?.length && (
+            <tr><td className="td py-8 text-center text-sm text-muted" colSpan={columns.length}>No data yet.</td></tr>
+          )}
+        </tbody>
+      </table>
+    </div>
+  )
+
+  return (
+    <>
+      <PageHeader eyebrow="Relationships" title="CRM reports" description="Funnel, source attribution, quota attainment and commission health from live CRM data." />
+      {error ? (
+        <div className="card p-6 text-sm font-semibold text-rose-600">{error}</div>
+      ) : !reports ? (
+        <LoadingBlock label="Loading CRM reports…" />
+      ) : (
+        <div className="space-y-5">
+          <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+            <KpiCard label="Leads captured" value={reports.funnel.leads_total ?? 0} icon={Target} />
+            <KpiCard label="Lead → deal" value={pct(reports.funnel.lead_to_deal_rate ?? 0)} icon={Handshake} tone="sky" />
+            <KpiCard label="Deal win rate" value={pct(reports.funnel.deal_win_rate ?? 0)} icon={Award} tone="gold" />
+            <KpiCard label="Avg sales cycle" value={`${num(reports.funnel.avg_sales_cycle_days ?? 0, 1)}d`} icon={Clock3} />
+          </div>
+          <SectionCard title="Funnel" description="Lead progression, deal outcomes and activity volume.">
+            <div className="grid gap-3 p-5 sm:grid-cols-3 lg:grid-cols-5">
+              {[
+                ['Leads', reports.funnel.leads_total],
+                ['Contacted', reports.funnel.leads_contacted],
+                ['Qualified', reports.funnel.leads_qualified],
+                ['Converted', reports.funnel.leads_converted],
+                ['Lost leads', reports.funnel.leads_lost],
+                ['Deals', reports.funnel.deals_total],
+                ['Open', reports.funnel.deals_open],
+                ['Won', reports.funnel.deals_won],
+                ['Lost', reports.funnel.deals_lost],
+              ].map(([label, value]) => (
+                <div key={label} className="rounded-xl border border-line bg-surface-2/40 p-3">
+                  <p className="text-[10px] font-bold uppercase tracking-wider text-muted">{label}</p>
+                  <p className="display mt-1 text-xl font-semibold text-ink">{num(value ?? 0)}</p>
+                </div>
+              ))}
+            </div>
+            <div className="grid gap-4 border-t border-line p-5 md:grid-cols-2">
+              <div>
+                <h3 className="mb-2 text-sm font-bold text-ink">Win / loss reasons</h3>
+                <div className="space-y-2">
+                  {(reports.funnel.win_loss_reasons ?? []).map((row, index) => (
+                    <div key={`${row.reason}-${index}`} className="flex items-center justify-between text-xs">
+                      <span className="text-ink-soft">{row.reason || 'Unspecified'}</span>
+                      <span className="font-bold text-ink">{row.count}</span>
+                    </div>
+                  ))}
+                  {!reports.funnel.win_loss_reasons?.length && <p className="text-xs text-muted">No closed-deal reasons recorded.</p>}
+                </div>
+              </div>
+              <div>
+                <h3 className="mb-2 text-sm font-bold text-ink">Activity volume</h3>
+                <div className="space-y-2">
+                  {(reports.funnel.activity_volume ?? []).map((row, index) => (
+                    <div key={`${row.day ?? row.date ?? row.activity_type ?? index}`} className="flex items-center justify-between text-xs">
+                      <span className="text-ink-soft">{row.day ?? row.date ?? row.activity_type ?? `Period ${index + 1}`}</span>
+                      <span className="font-bold text-ink">{row.count ?? row.total ?? 0}</span>
+                    </div>
+                  ))}
+                  {!reports.funnel.activity_volume?.length && <p className="text-xs text-muted">No activity volume yet.</p>}
+                </div>
+              </div>
+            </div>
+          </SectionCard>
+          <SectionCard title="Source attribution" description="Lead conversion and won value by source and campaign.">
+            <div className="space-y-4 p-5">
+              {renderTable(reports.attribution.by_source, [
+                { key: 'source', label: 'Source' },
+                { key: 'leads', label: 'Leads', align: 'right' },
+                { key: 'converted', label: 'Converted', align: 'right' },
+                { key: 'won_deals', label: 'Won deals', align: 'right' },
+                { key: 'won_amount', label: 'Won value', align: 'right', render: (row) => <Money value={row.won_amount} /> },
+                { key: 'conversion_rate', label: 'Conversion', align: 'right', render: (row) => pct(row.conversion_rate ?? 0, 1) },
+              ])}
+              {renderTable(reports.attribution.by_campaign, [
+                { key: 'campaign', label: 'Campaign' },
+                { key: 'leads', label: 'Leads', align: 'right' },
+                { key: 'converted', label: 'Converted', align: 'right' },
+                { key: 'won_deals', label: 'Won deals', align: 'right' },
+                { key: 'won_amount', label: 'Won value', align: 'right', render: (row) => <Money value={row.won_amount} /> },
+                { key: 'conversion_rate', label: 'Conversion', align: 'right', render: (row) => pct(row.conversion_rate ?? 0, 1) },
+              ])}
+            </div>
+          </SectionCard>
+          <SectionCard title="Quota attainment" description="Targets versus closed-won performance by owner and territory.">
+            {renderTable(reports.quotas.quotas, [
+              { key: 'name', label: 'Quota' },
+              { key: 'owner_id', label: 'Owner', render: (row) => <Ref lookup="users" id={row.owner_id} /> },
+              { key: 'territory_id', label: 'Territory', render: (row) => <Ref lookup="territories" id={row.territory_id} /> },
+              { key: 'period', label: 'Period', render: (row) => `${dateLabel(row.period_start)} – ${dateLabel(row.period_end)}` },
+              { key: 'target_amount', label: 'Target', align: 'right', render: (row) => <Money value={row.target_amount} /> },
+              { key: 'achieved_amount', label: 'Achieved', align: 'right', render: (row) => <Money value={row.achieved_amount} /> },
+              { key: 'attainment_pct', label: 'Attainment', align: 'right', render: (row) => pct(row.attainment_pct ?? 0, 1) },
+            ])}
+          </SectionCard>
+          <SectionCard title="Commission summary" description="Ledger totals by status and owner.">
+            <div className="space-y-4 p-5">
+              <div className="grid gap-3 sm:grid-cols-4">
+                {[
+                  ['Pending', reports.commissions.total_pending],
+                  ['Approved', reports.commissions.total_approved],
+                  ['Paid', reports.commissions.total_paid],
+                  ['Reversed', reports.commissions.total_reversed],
+                ].map(([label, value]) => (
+                  <div key={label} className="rounded-xl border border-line p-3">
+                    <p className="text-[10px] font-bold uppercase tracking-wider text-muted">{label}</p>
+                    <p className="mt-1"><Money value={value} /></p>
+                  </div>
+                ))}
+              </div>
+              {renderTable(reports.commissions.by_owner, [
+                { key: 'owner_id', label: 'Owner', render: (row) => <Ref lookup="users" id={row.owner_id} /> },
+                { key: 'pending', label: 'Pending', align: 'right', render: (row) => <Money value={row.pending ?? 0} /> },
+                { key: 'approved', label: 'Approved', align: 'right', render: (row) => <Money value={row.approved ?? 0} /> },
+                { key: 'paid', label: 'Paid', align: 'right', render: (row) => <Money value={row.paid ?? 0} /> },
+                { key: 'reversed', label: 'Reversed', align: 'right', render: (row) => <Money value={row.reversed ?? 0} /> },
+              ])}
+            </div>
+          </SectionCard>
+        </div>
+      )}
+    </>
+  )
+}
+
+export function TerritoriesPage() {
+  return (
+    <ResourcePage
+      eyebrow="Relationships"
+      title="Territories"
+      description="Sales territories with matching criteria, hierarchy and default ownership."
+      endpoint="/crm/territories"
+      permission="crm.territory"
+      createLabel="New territory"
+      searchPlaceholder="Search territories…"
+      emptyIcon={MapIcon}
+      emptyTitle="No territories configured"
+      columns={[
+        { key: 'name', label: 'Territory', render: (row) => <Primary title={row.name} subtitle={row.code} /> },
+        { key: 'parent_id', label: 'Parent', render: (row) => <Ref lookup="territories" id={row.parent_id} /> },
+        { key: 'owner_id', label: 'Default owner', render: (row) => <Ref lookup="users" id={row.owner_id} /> },
+        { key: 'priority', label: 'Priority', align: 'right' },
+        { key: 'is_active', label: 'Status', render: (row) => <Status value={row.is_active ? 'active' : 'inactive'} /> },
+      ]}
+      fields={[
+        { name: 'name', label: 'Territory name', required: true },
+        { name: 'code', label: 'Code', required: true },
+        { name: 'parent_id', label: 'Parent territory', type: 'reference', lookup: 'territories' },
+        { name: 'owner_id', label: 'Default owner', type: 'reference', lookup: 'users' },
+        { name: 'priority', label: 'Priority', type: 'number', default: 0 },
+        { name: 'description', label: 'Description', type: 'textarea', colSpan: 2 },
+        { name: 'criteria', label: 'Matching criteria (JSON)', type: 'json', default: '{}', colSpan: 2, help: 'Example: {"state": "Karnataka", "source": "whatsapp"}' },
+      ]}
+    />
+  )
+}
+
+export function QuotasPage() {
+  return (
+    <ResourcePage
+      eyebrow="Relationships"
+      title="Quotas"
+      description="Revenue and deal-count targets by territory, owner and period."
+      endpoint="/crm/quotas"
+      permission="crm.quota"
+      createLabel="New quota"
+      searchPlaceholder="Search quotas…"
+      emptyIcon={Target}
+      emptyTitle="No quotas configured"
+      columns={[
+        { key: 'name', label: 'Quota', render: (row) => <Primary title={row.name} subtitle={`${dateLabel(row.period_start)} – ${dateLabel(row.period_end)}`} /> },
+        { key: 'owner_id', label: 'Owner', render: (row) => <Ref lookup="users" id={row.owner_id} /> },
+        { key: 'territory_id', label: 'Territory', render: (row) => <Ref lookup="territories" id={row.territory_id} /> },
+        { key: 'target_amount', label: 'Target amount', align: 'right', render: (row) => <Money value={row.target_amount} /> },
+        { key: 'target_count', label: 'Target deals', align: 'right' },
+      ]}
+      fields={[
+        { name: 'name', label: 'Quota name', required: true, colSpan: 2 },
+        { name: 'territory_id', label: 'Territory', type: 'reference', lookup: 'territories' },
+        { name: 'owner_id', label: 'Owner', type: 'reference', lookup: 'users' },
+        { name: 'period_start', label: 'Period start', type: 'date', required: true },
+        { name: 'period_end', label: 'Period end', type: 'date', required: true },
+        { name: 'target_amount', label: 'Target amount', type: 'number', default: 0 },
+        { name: 'target_count', label: 'Target deal count', type: 'number', default: 0 },
+        { name: 'currency', label: 'Currency', default: 'INR' },
+        { name: 'notes', label: 'Notes', type: 'textarea', colSpan: 2 },
+      ]}
+    />
+  )
+}
+
+export function CommissionRulesPage() {
+  return (
+    <ResourcePage
+      eyebrow="Relationships"
+      title="Commission rules"
+      description="Eligibility thresholds and payout rates applied when deals are won."
+      endpoint="/crm/commission-rules"
+      permission="crm.commissionrule"
+      createLabel="New commission rule"
+      searchPlaceholder="Search commission rules…"
+      emptyIcon={Wallet}
+      emptyTitle="No commission rules configured"
+      columns={[
+        { key: 'name', label: 'Rule', render: (row) => <Primary title={row.name} subtitle={`Min ${row.min_amount ?? 0}`} /> },
+        { key: 'owner_id', label: 'Owner', render: (row) => <Ref lookup="users" id={row.owner_id} /> },
+        { key: 'territory_id', label: 'Territory', render: (row) => <Ref lookup="territories" id={row.territory_id} /> },
+        { key: 'rate_pct', label: 'Rate', align: 'right', render: (row) => pct(row.rate_pct ?? 0, 2) },
+        { key: 'flat_amount', label: 'Flat amount', align: 'right', render: (row) => <Money value={row.flat_amount} /> },
+        { key: 'effective_from', label: 'Effective', render: (row) => (row.effective_from ? `${dateLabel(row.effective_from)} – ${row.effective_to ? dateLabel(row.effective_to) : 'open'}` : '—') },
+      ]}
+      fields={[
+        { name: 'name', label: 'Rule name', required: true, colSpan: 2 },
+        { name: 'territory_id', label: 'Territory', type: 'reference', lookup: 'territories' },
+        { name: 'owner_id', label: 'Owner', type: 'reference', lookup: 'users' },
+        { name: 'rate_pct', label: 'Rate %', type: 'number', default: 0 },
+        { name: 'flat_amount', label: 'Flat amount', type: 'number', default: 0 },
+        { name: 'min_amount', label: 'Minimum deal amount', type: 'number', default: 0 },
+        { name: 'effective_from', label: 'Effective from', type: 'date' },
+        { name: 'effective_to', label: 'Effective to', type: 'date' },
+        { name: 'notes', label: 'Notes', type: 'textarea', colSpan: 2 },
+      ]}
+    />
+  )
+}
+
+export function CommissionsPage() {
+  const can = useAuth((state) => state.can)
+  const changeStatus = async (row, status, reload) => {
+    const payload = status === 'reversed' ? { status, reason: 'Reversed from commission ledger' } : { status }
+    if (await postAction(`/crm/commissions/${row.id}/status`, 'Commission updated', `Commission marked ${status}.`, payload)) reload()
+  }
+  return (
+    <ResourcePage
+      eyebrow="Relationships"
+      title="Commissions"
+      description="Commission ledger generated from won deals with approval, payment and reversal controls."
+      endpoint="/crm/commissions"
+      permission="crm.commission"
+      searchPlaceholder="Search idempotency key…"
+      emptyIcon={Wallet}
+      emptyTitle="No commissions yet"
+      canCreate={false}
+      canEdit={false}
+      canDelete={false}
+      fields={[]}
+      filters={[
+        { name: 'status', label: 'All statuses', options: ['pending', 'approved', 'paid', 'reversed'] },
+        { name: 'owner_id', label: 'Owner', options: [] },
+      ]}
+      columns={[
+        { key: 'deal_id', label: 'Deal', render: (row) => <Ref lookup="deals" id={row.deal_id} /> },
+        { key: 'owner_id', label: 'Owner', render: (row) => <Ref lookup="users" id={row.owner_id} /> },
+        { key: 'basis_amount', label: 'Basis', align: 'right', render: (row) => <Money value={row.basis_amount} /> },
+        { key: 'rate_pct', label: 'Rate', align: 'right', render: (row) => pct(row.rate_pct ?? 0, 2) },
+        { key: 'commission_amount', label: 'Commission', align: 'right', render: (row) => <Money value={row.commission_amount} /> },
+        { key: 'status', label: 'Status', render: (row) => <Status value={row.status} /> },
+        { key: 'approved_at', label: 'Approved', render: (row) => (row.approved_at ? dateLabel(row.approved_at) : '—') },
+      ]}
+      rowActions={[
+        {
+          label: 'Approve commission',
+          icon: CheckCircle2,
+          tone: 'positive',
+          show: (row) => can('crm.commission.approve') && row.status === 'pending',
+          onClick: (row, { reload }) => changeStatus(row, 'approved', reload),
+        },
+        {
+          label: 'Mark paid',
+          icon: Award,
+          show: (row) => can('crm.commission.approve') && row.status === 'approved',
+          onClick: (row, { reload }) => changeStatus(row, 'paid', reload),
+        },
+        {
+          label: 'Reverse commission',
+          icon: Ban,
+          tone: 'danger',
+          show: (row) => can('crm.commission.approve') && ['pending', 'approved', 'paid'].includes(row.status),
+          onClick: (row, { reload }) => changeStatus(row, 'reversed', reload),
+        },
+      ]}
+    />
+  )
+}
+
+export function JourneysPage() {
+  const can = useAuth((state) => state.can)
+  const [running, setRunning] = useState(false)
+  const runJourneys = async () => {
+    setRunning(true)
+    try {
+      const { data } = await api.post('/crm/journeys/process', {})
+      toast.success('Journeys processed', `${data.processed ?? 0} active enrollment(s) processed.`)
+    } catch (error) {
+      toast.error('Could not process journeys', apiErrorMessage(error))
+    } finally {
+      setRunning(false)
+    }
+  }
+  return (
+    <ResourcePage
+      eyebrow="Relationships"
+      title="Customer journeys"
+      description="Event-triggered journeys that create activities or tracked emails without silent stage changes."
+      endpoint="/crm/journeys"
+      permission="crm.journey"
+      createLabel="New journey"
+      searchPlaceholder="Search journeys…"
+      emptyIcon={Workflow}
+      emptyTitle="No journeys configured"
+      headerActions={
+        can('crm.journey.run') ? (
+          <button type="button" className="btn-secondary" onClick={runJourneys} disabled={running}>
+            {running ? <Spinner className="h-4 w-4" /> : <Workflow size={15} />}
+            Process due enrollments
+          </button>
+        ) : null
+      }
+      columns={[
+        { key: 'name', label: 'Journey', render: (row) => <Primary title={row.name} subtitle={row.description || 'No description'} /> },
+        { key: 'trigger_event', label: 'Trigger', render: (row) => <TypeBadge value={row.trigger_event} /> },
+        { key: 'status', label: 'Status', render: (row) => <Status value={row.status} /> },
+        { key: 'steps', label: 'Steps', align: 'right', render: (row) => row.steps?.length ?? 0 },
+        { key: 'reentry', label: 'Re-entry', render: (row) => <Status value={row.reentry ? 'active' : 'inactive'} /> },
+        { key: 'created_at', label: 'Created', render: (row) => dateLabel(row.created_at) },
+      ]}
+      fields={[
+        { name: 'name', label: 'Journey name', required: true, colSpan: 2 },
+        { name: 'trigger_event', label: 'Trigger event', type: 'select', required: true, default: 'lead.created', options: ['lead.created', 'lead.qualified', 'deal.won', 'engagement.received'] },
+        { name: 'status', label: 'Status', type: 'select', default: 'draft', options: ['draft', 'active', 'paused'] },
+        { name: 'description', label: 'Description', type: 'textarea', colSpan: 2 },
+        { name: 'conditions', label: 'Conditions (JSON)', type: 'json', default: '{}', colSpan: 2, help: 'Example: {"source": "whatsapp"}' },
+        { name: 'steps', label: 'Steps (JSON array)', type: 'json', default: '[]', colSpan: 2, help: 'Example: [{"action": "create_activity", "activity_type": "task", "subject": "Follow up"}]' },
+        { name: 'reentry', label: 'Allow re-entry', type: 'checkbox' },
+      ]}
+    />
+  )
+}
+
+export function JourneyEnrollmentsPage() {
+  return (
+    <ResourcePage
+      eyebrow="Relationships"
+      title="Journey enrollments"
+      description="Active and completed journey runs across leads, contacts and deals."
+      endpoint="/crm/journey-enrollments"
+      permission="crm.journeyenrollment"
+      searchPlaceholder="Search enrollments…"
+      emptyIcon={Workflow}
+      emptyTitle="No journey enrollments yet"
+      canCreate={false}
+      canEdit={false}
+      canDelete={false}
+      fields={[]}
+      filters={[{ name: 'status', label: 'All statuses', options: ['active', 'completed', 'failed', 'cancelled'] }]}
+      columns={[
+        { key: 'journey_id', label: 'Journey', render: (row) => <Ref lookup="journeys" id={row.journey_id} /> },
+        { key: 'lead_id', label: 'Lead', render: (row) => <Ref lookup="leads" id={row.lead_id} /> },
+        { key: 'status', label: 'Status', render: (row) => <Status value={row.status} /> },
+        { key: 'current_step', label: 'Step', align: 'right' },
+        { key: 'enrolled_at', label: 'Enrolled', render: (row) => dateTimeLabel(row.enrolled_at) },
+        { key: 'completed_at', label: 'Completed', render: (row) => (row.completed_at ? dateTimeLabel(row.completed_at) : '—') },
+      ]}
+    />
+  )
+}
+
+export function EmailEventsPage() {
+  const can = useAuth((state) => state.can)
+  const [refreshKey, setRefreshKey] = useState(0)
+  const [open, setOpen] = useState(false)
+  const [sending, setSending] = useState(false)
+  const [form, setForm] = useState({ subject: '', body: '', to: '', lead_id: null, contact_id: null, deal_id: null, link_url: '' })
+
+  const update = (name, value) => setForm((current) => ({ ...current, [name]: value }))
+
+  const send = async () => {
+    if (!form.subject.trim() || !form.body.trim()) return
+    setSending(true)
+    try {
+      const payload = { subject: form.subject.trim(), body: form.body.trim() }
+      for (const key of ['to', 'link_url']) if (form[key]) payload[key] = form[key]
+      for (const key of ['lead_id', 'contact_id', 'deal_id']) if (form[key]) payload[key] = form[key]
+      const { data } = await api.post('/crm/engagements/email', payload)
+      toast.success('Tracked email queued', `Open pixel and unsubscribe links generated (${String(data.tracking_id).slice(0, 8)}…).`)
+      setOpen(false)
+      setForm({ subject: '', body: '', to: '', lead_id: null, contact_id: null, deal_id: null, link_url: '' })
+      setRefreshKey((key) => key + 1)
+    } catch (error) {
+      toast.error('Could not send email', apiErrorMessage(error))
+    } finally {
+      setSending(false)
+    }
+  }
+
+  return (
+    <>
+      <ResourcePage
+        key={refreshKey}
+        eyebrow="Relationships"
+        title="Email events"
+        description="Tracked email delivery, opens, clicks and unsubscribes captured back onto CRM records."
+        endpoint="/crm/email-events"
+        permission="crm.email"
+        searchPlaceholder="Search tracking ID…"
+        emptyIcon={Mail}
+        emptyTitle="No email events yet"
+        canCreate={false}
+        canEdit={false}
+        canDelete={false}
+        fields={[]}
+        filters={[{ name: 'event_type', label: 'All events', options: ['sent', 'delivered', 'opened', 'clicked', 'unsubscribed'] }]}
+        headerActions={
+          can('crm.email.send') ? (
+            <button type="button" className="btn-primary" onClick={() => setOpen(true)}>
+              <Send size={15} /> Send tracked email
+            </button>
+          ) : null
+        }
+        columns={[
+          { key: 'tracking_id', label: 'Tracking ID', render: (row) => <span className="font-mono text-xs">{String(row.tracking_id).slice(0, 12)}…</span> },
+          { key: 'event_type', label: 'Event', render: (row) => <TypeBadge value={row.event_type} /> },
+          { key: 'lead_id', label: 'Lead', render: (row) => <Ref lookup="leads" id={row.lead_id} /> },
+          { key: 'contact_id', label: 'Contact', render: (row) => <Ref lookup="contacts" id={row.contact_id} /> },
+          { key: 'deal_id', label: 'Deal', render: (row) => <Ref lookup="deals" id={row.deal_id} /> },
+          { key: 'url', label: 'URL', render: (row) => row.url || '—' },
+          { key: 'occurred_at', label: 'Occurred', render: (row) => dateTimeLabel(row.occurred_at) },
+        ]}
+      />
+      <Modal
+        open={open}
+        onClose={() => !sending && setOpen(false)}
+        title="Send tracked email"
+        description="Creates an outbound engagement and tracking links for opens, clicks and unsubscribe."
+        size="md"
+        footer={
+          <>
+            <button type="button" className="btn-secondary" onClick={() => setOpen(false)} disabled={sending}>Cancel</button>
+            <button type="button" className="btn-primary" onClick={send} disabled={sending || !form.subject.trim() || !form.body.trim()}>
+              {sending && <Spinner className="h-4 w-4" />}
+              Send email
+            </button>
+          </>
+        }
+      >
+        <div className="grid gap-4 sm:grid-cols-2">
+          <div className="sm:col-span-2">
+            <label className="label" htmlFor="email-subject">Subject *</label>
+            <input id="email-subject" className="input" value={form.subject} onChange={(event) => update('subject', event.target.value)} />
+          </div>
+          <div>
+            <label className="label">Lead</label>
+            <RemoteSelect lookup="leads" value={form.lead_id} onChange={(value) => update('lead_id', value)} />
+          </div>
+          <div>
+            <label className="label">Contact</label>
+            <RemoteSelect lookup="contacts" value={form.contact_id} onChange={(value) => update('contact_id', value)} />
+          </div>
+          <div>
+            <label className="label">Deal</label>
+            <RemoteSelect lookup="deals" value={form.deal_id} onChange={(value) => update('deal_id', value)} />
+          </div>
+          <div>
+            <label className="label" htmlFor="email-to">Override recipient</label>
+            <input id="email-to" className="input" value={form.to} onChange={(event) => update('to', event.target.value)} placeholder="Optional email address" />
+          </div>
+          <div className="sm:col-span-2">
+            <label className="label" htmlFor="email-link">Tracked link URL</label>
+            <input id="email-link" className="input" value={form.link_url} onChange={(event) => update('link_url', event.target.value)} placeholder="https://…" />
+          </div>
+          <div className="sm:col-span-2">
+            <label className="label" htmlFor="email-body">Body *</label>
+            <textarea id="email-body" className="input min-h-[110px] resize-y" value={form.body} onChange={(event) => update('body', event.target.value)} />
+          </div>
+        </div>
+      </Modal>
     </>
   )
 }

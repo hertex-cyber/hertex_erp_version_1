@@ -11,19 +11,26 @@ from app.modules.crm.models import (
     Call,
     CallAssessment,
     CallTranscript,
+    Commission,
+    CommissionRule,
     Company,
     ConsentRecord,
     Contact,
     Deal,
+    EmailEvent,
     Engagement,
     InboxAssignment,
+    Journey,
+    JourneyEnrollment,
     Lead,
     LeadSource,
+    Quota,
     ScoreFact,
     SocialAccount,
     SocialMessage,
     SocialPost,
     Stage,
+    Territory,
 )
 from app.modules.crm.schemas import (
     ActivityCreate,
@@ -33,6 +40,10 @@ from app.modules.crm.schemas import (
     CallCreate,
     CallRead,
     CallUpdate,
+    CommissionRead,
+    CommissionRuleCreate,
+    CommissionRuleRead,
+    CommissionRuleUpdate,
     CompanyCreate,
     CompanyRead,
     CompanyUpdate,
@@ -43,14 +54,22 @@ from app.modules.crm.schemas import (
     DealCreate,
     DealRead,
     DealUpdate,
+    EmailEventRead,
     EngagementRead,
     InboxAssignmentRead,
+    JourneyCreate,
+    JourneyEnrollmentRead,
+    JourneyRead,
+    JourneyUpdate,
     LeadCreate,
     LeadRead,
     LeadSourceCreate,
     LeadSourceRead,
     LeadSourceUpdate,
     LeadUpdate,
+    QuotaCreate,
+    QuotaRead,
+    QuotaUpdate,
     ScoreFactRead,
     SocialAccountCreate,
     SocialAccountRead,
@@ -60,11 +79,22 @@ from app.modules.crm.schemas import (
     StageCreate,
     StageRead,
     StageUpdate,
+    TerritoryCreate,
+    TerritoryRead,
+    TerritoryUpdate,
     TranscriptCreate,
     TranscriptRead,
 )
 from app.modules.crm.scoring import rescore_lead
-from app.modules.crm.service import capture_consent, require_tenant
+from app.modules.crm.service import (
+    assign_territory,
+    capture_consent,
+    dedupe_key,
+    enqueue_outbox,
+    enroll_journeys,
+    lead_context,
+    require_tenant,
+)
 from app.modules.crm.workflow_router import router as workflow_router
 from app.modules.identity.models import User
 
@@ -80,10 +110,13 @@ def _include(*args, **kwargs):
 async def _after_lead_create(
     db: AsyncSession, user: User, obj: Lead, data: dict[str, Any], request: Request
 ) -> None:
+    tenant_id = require_tenant(user)
+    obj.dedupe_key = dedupe_key(obj.email, obj.phone)
+    await assign_territory(db, tenant_id, obj, lead_context(obj))
     if obj.whatsapp_opt_in:
         await capture_consent(
             db,
-            require_tenant(user),
+            tenant_id,
             subject_type="lead",
             subject_id=obj.id,
             channel="whatsapp",
@@ -91,7 +124,23 @@ async def _after_lead_create(
             source="crm.lead.create",
             actor_id=user.id,
         )
-    await rescore_lead(db, obj, user=user, source_event_id=f"lead:{obj.id}:created")
+    await rescore_lead(db, obj, user=user, source_event_id=f"lead:{obj.id}:created", commit=False)
+    await enroll_journeys(db, tenant_id, "lead.created", lead=obj)
+    await enqueue_outbox(
+        db,
+        tenant_id,
+        "lead.created",
+        entity_type="Lead",
+        entity_id=obj.id,
+        payload={
+            "lead_id": str(obj.id),
+            "source": obj.source,
+            "utm_source": obj.utm_source,
+            "utm_campaign": obj.utm_campaign,
+        },
+    )
+    await db.commit()
+    await db.refresh(obj)
 
 
 async def _after_lead_update(
@@ -101,12 +150,19 @@ async def _after_lead_update(
         "name", "company_name", "email", "phone", "source", "status",
         "estimated_value", "whatsapp_opt_in",
     }
+    tenant_id = require_tenant(user)
+    if "email" in data or "phone" in data:
+        obj.dedupe_key = dedupe_key(obj.email, obj.phone)
     if interesting.intersection(data):
-        await rescore_lead(db, obj, user=user, source_event_id=f"lead:{obj.id}:updated")
+        await rescore_lead(db, obj, user=user, source_event_id=f"lead:{obj.id}:updated", commit=False)
+    if obj.territory_id is None:
+        await assign_territory(db, tenant_id, obj, lead_context(obj))
+    if data.get("status") == "qualified":
+        await enroll_journeys(db, tenant_id, "lead.qualified", lead=obj)
     if data.get("whatsapp_opt_in") is not None:
         await capture_consent(
             db,
-            require_tenant(user),
+            tenant_id,
             subject_type="lead",
             subject_id=obj.id,
             channel="whatsapp",
@@ -114,6 +170,46 @@ async def _after_lead_update(
             source="crm.lead.update",
             actor_id=user.id,
         )
+    await db.commit()
+
+
+async def _after_contact_create(
+    db: AsyncSession, user: User, obj: Contact, data: dict[str, Any], request: Request
+) -> None:
+    obj.dedupe_key = dedupe_key(obj.email, obj.phone)
+    if obj.whatsapp_opt_in:
+        await capture_consent(
+            db,
+            require_tenant(user),
+            subject_type="contact",
+            subject_id=obj.id,
+            channel="whatsapp",
+            status="opted_in",
+            source="crm.contact.create",
+            actor_id=user.id,
+        )
+    await db.commit()
+    await db.refresh(obj)
+
+
+async def _after_contact_update(
+    db: AsyncSession, user: User, obj: Contact, data: dict[str, Any], request: Request
+) -> None:
+    if "email" in data or "phone" in data:
+        obj.dedupe_key = dedupe_key(obj.email, obj.phone)
+    if data.get("whatsapp_opt_in") is not None:
+        await capture_consent(
+            db,
+            require_tenant(user),
+            subject_type="contact",
+            subject_id=obj.id,
+            channel="whatsapp",
+            status="opted_in" if obj.whatsapp_opt_in else "opted_out",
+            source="crm.contact.update",
+            actor_id=user.id,
+        )
+    await db.commit()
+    await db.refresh(obj)
 
 
 async def _after_deal_create(
@@ -123,6 +219,15 @@ async def _after_deal_create(
         (Decimal(obj.amount or 0) * Decimal(obj.probability or 0) / Decimal(100))
         .quantize(Decimal("0.01"))
     )
+    if obj.territory_id is None:
+        context: dict[str, Any] = {"amount": str(obj.amount or 0)}
+        if obj.lead_id:
+            lead = await db.get(Lead, obj.lead_id)
+            if lead is not None:
+                context.update(lead_context(lead))
+                obj.territory_id = lead.territory_id
+        if obj.territory_id is None:
+            await assign_territory(db, require_tenant(user), obj, context)
     await db.commit()
     await db.refresh(obj)
 
@@ -182,8 +287,10 @@ _include(
     permission_prefix="crm.contact",
     entity="Contact",
     search_fields=("first_name", "last_name", "email", "phone"),
-    filter_fields=("company_id",),
+    filter_fields=("company_id", "owner_id"),
     load_options=(selectinload(Contact.company),),
+    after_create=_after_contact_create,
+    after_update=_after_contact_update,
 )
 
 _include(
@@ -376,6 +483,107 @@ _include(
     entity="InboxAssignment",
     search_fields=("conversation_key", "external_ref"),
     filter_fields=("channel", "status", "assignee_id", "lead_id"),
+    create_enabled=False,
+    update_enabled=False,
+    delete_enabled=False,
+)
+
+
+_include(
+    model=Territory,
+    read_schema=TerritoryRead,
+    create_schema=TerritoryCreate,
+    update_schema=TerritoryUpdate,
+    prefix="/territories",
+    tags=["CRM · Territories"],
+    permission_prefix="crm.territory",
+    entity="Territory",
+    search_fields=("name", "code", "description"),
+    filter_fields=("owner_id", "parent_id"),
+)
+
+_include(
+    model=Quota,
+    read_schema=QuotaRead,
+    create_schema=QuotaCreate,
+    update_schema=QuotaUpdate,
+    prefix="/quotas",
+    tags=["CRM · Quotas"],
+    permission_prefix="crm.quota",
+    entity="Quota",
+    search_fields=("name",),
+    filter_fields=("territory_id", "owner_id"),
+)
+
+_include(
+    model=CommissionRule,
+    read_schema=CommissionRuleRead,
+    create_schema=CommissionRuleCreate,
+    update_schema=CommissionRuleUpdate,
+    prefix="/commission-rules",
+    tags=["CRM · Commissions"],
+    permission_prefix="crm.commissionrule",
+    entity="CommissionRule",
+    search_fields=("name",),
+    filter_fields=("territory_id", "owner_id"),
+)
+
+_include(
+    model=Commission,
+    read_schema=CommissionRead,
+    create_schema=CommissionRead,
+    update_schema=CommissionRead,
+    prefix="/commissions",
+    tags=["CRM · Commissions"],
+    permission_prefix="crm.commission",
+    entity="Commission",
+    search_fields=("idempotency_key",),
+    filter_fields=("deal_id", "owner_id", "territory_id", "status", "rule_id"),
+    create_enabled=False,
+    update_enabled=False,
+    delete_enabled=False,
+)
+
+_include(
+    model=EmailEvent,
+    read_schema=EmailEventRead,
+    create_schema=EmailEventRead,
+    update_schema=EmailEventRead,
+    prefix="/email-events",
+    tags=["CRM · Email"],
+    permission_prefix="crm.email",
+    entity="EmailEvent",
+    search_fields=("tracking_id",),
+    filter_fields=("tracking_id", "event_type", "lead_id", "contact_id", "deal_id"),
+    create_enabled=False,
+    update_enabled=False,
+    delete_enabled=False,
+)
+
+_include(
+    model=Journey,
+    read_schema=JourneyRead,
+    create_schema=JourneyCreate,
+    update_schema=JourneyUpdate,
+    prefix="/journeys",
+    tags=["CRM · Journeys"],
+    permission_prefix="crm.journey",
+    entity="Journey",
+    search_fields=("name", "description", "trigger_event"),
+    filter_fields=("trigger_event", "status"),
+)
+
+_include(
+    model=JourneyEnrollment,
+    read_schema=JourneyEnrollmentRead,
+    create_schema=JourneyEnrollmentRead,
+    update_schema=JourneyEnrollmentRead,
+    prefix="/journey-enrollments",
+    tags=["CRM · Journeys"],
+    permission_prefix="crm.journeyenrollment",
+    entity="JourneyEnrollment",
+    search_fields=(),
+    filter_fields=("journey_id", "lead_id", "contact_id", "deal_id", "status"),
     create_enabled=False,
     update_enabled=False,
     delete_enabled=False,

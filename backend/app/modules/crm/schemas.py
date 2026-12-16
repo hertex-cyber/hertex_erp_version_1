@@ -11,6 +11,7 @@ from app.core.schemas import ORMModel
 class CompanyBase(ORMModel):
     name: str = Field(min_length=1, max_length=200)
     industry: Optional[str] = None
+    source: Optional[str] = None
     website: Optional[str] = None
     gstin: Optional[str] = None
     email: Optional[str] = None
@@ -20,6 +21,8 @@ class CompanyBase(ORMModel):
     state: Optional[str] = None
     country: str = "India"
     annual_revenue: Decimal = Decimal("0")
+    employee_count: Optional[int] = None
+    owner_id: Optional[UUID] = None
     notes: Optional[str] = None
 
 
@@ -30,6 +33,7 @@ class CompanyCreate(CompanyBase):
 class CompanyUpdate(ORMModel):
     name: Optional[str] = None
     industry: Optional[str] = None
+    source: Optional[str] = None
     website: Optional[str] = None
     gstin: Optional[str] = None
     email: Optional[str] = None
@@ -39,6 +43,8 @@ class CompanyUpdate(ORMModel):
     state: Optional[str] = None
     country: Optional[str] = None
     annual_revenue: Optional[Decimal] = None
+    employee_count: Optional[int] = None
+    owner_id: Optional[UUID] = None
     notes: Optional[str] = None
     is_active: Optional[bool] = None
 
@@ -47,6 +53,7 @@ class CompanyRead(ORMModel):
     id: UUID
     name: str
     industry: Optional[str] = None
+    source: Optional[str] = None
     website: Optional[str] = None
     gstin: Optional[str] = None
     email: Optional[str] = None
@@ -55,6 +62,8 @@ class CompanyRead(ORMModel):
     state: Optional[str] = None
     country: str
     annual_revenue: Decimal
+    employee_count: Optional[int] = None
+    owner_id: Optional[UUID] = None
     is_active: bool
     created_at: datetime
 
@@ -67,6 +76,7 @@ class ContactBase(ORMModel):
     phone: Optional[str] = None
     title: Optional[str] = None
     whatsapp_opt_in: bool = False
+    owner_id: Optional[UUID] = None
     notes: Optional[str] = None
 
 
@@ -82,6 +92,8 @@ class ContactUpdate(ORMModel):
     phone: Optional[str] = None
     title: Optional[str] = None
     whatsapp_opt_in: Optional[bool] = None
+    is_primary: Optional[bool] = None
+    owner_id: Optional[UUID] = None
     notes: Optional[str] = None
     is_active: Optional[bool] = None
 
@@ -95,6 +107,12 @@ class ContactRead(ORMModel):
     phone: Optional[str] = None
     title: Optional[str] = None
     whatsapp_opt_in: bool
+    consent_captured_at: Optional[datetime] = None
+    consent_source: Optional[str] = None
+    is_primary: bool = False
+    owner_id: Optional[UUID] = None
+    dedupe_key: Optional[str] = None
+    linked_customer_id: Optional[UUID] = None
     is_active: bool
     created_at: datetime
     company: Optional[CompanyRead] = None
@@ -138,6 +156,7 @@ class LeadUpdate(ORMModel):
     whatsapp_opt_in: Optional[bool] = None
     notes: Optional[str] = None
     next_follow_up: Optional[date] = None
+    territory_id: Optional[UUID] = None
     is_active: Optional[bool] = None
 
 
@@ -163,6 +182,9 @@ class LeadRead(ORMModel):
     utm_medium: Optional[str] = None
     utm_campaign: Optional[str] = None
     converted_deal_id: Optional[UUID] = None
+    territory_id: Optional[UUID] = None
+    lost_reason: Optional[str] = None
+    notes: Optional[str] = None
     estimated_value: Decimal
     owner_id: Optional[UUID] = None
     whatsapp_opt_in: bool
@@ -183,7 +205,10 @@ class DealBase(ORMModel):
     amount: Decimal = Decimal("0")
     probability: int = 20
     expected_close_date: Optional[date] = None
+    next_step: Optional[str] = None
+    next_step_due: Optional[date] = None
     owner_id: Optional[UUID] = None
+    territory_id: Optional[UUID] = None
     notes: Optional[str] = None
 
 
@@ -201,7 +226,10 @@ class DealUpdate(ORMModel):
     amount: Optional[Decimal] = None
     probability: Optional[int] = None
     expected_close_date: Optional[date] = None
+    next_step: Optional[str] = None
+    next_step_due: Optional[date] = None
     owner_id: Optional[UUID] = None
+    territory_id: Optional[UUID] = None
     notes: Optional[str] = None
     is_active: Optional[bool] = None
 
@@ -221,6 +249,11 @@ class DealRead(ORMModel):
     next_step: Optional[str] = None
     next_step_due: Optional[date] = None
     owner_id: Optional[UUID] = None
+    territory_id: Optional[UUID] = None
+    linked_customer_id: Optional[UUID] = None
+    handoff_status: str = "pending"
+    handoff_at: Optional[datetime] = None
+    handoff_error: Optional[str] = None
     won_at: Optional[datetime] = None
     lost_at: Optional[datetime] = None
     lost_reason: Optional[str] = None
@@ -236,6 +269,7 @@ class ActivityBase(ORMModel):
     related_id: Optional[UUID] = None
     due_at: Optional[datetime] = None
     completed: bool = False
+    outcome: Optional[str] = None
     owner_id: Optional[UUID] = None
 
 
@@ -251,6 +285,8 @@ class ActivityUpdate(ORMModel):
     related_id: Optional[UUID] = None
     due_at: Optional[datetime] = None
     completed: Optional[bool] = None
+    outcome: Optional[str] = None
+    status: Optional[str] = None
     owner_id: Optional[UUID] = None
     is_active: Optional[bool] = None
 
@@ -264,6 +300,11 @@ class ActivityRead(ORMModel):
     related_id: Optional[UUID] = None
     due_at: Optional[datetime] = None
     completed: bool
+    status: str = "planned"
+    outcome: Optional[str] = None
+    completed_at: Optional[datetime] = None
+    cancelled_at: Optional[datetime] = None
+    reminder_sent_at: Optional[datetime] = None
     owner_id: Optional[UUID] = None
     created_at: datetime
 
@@ -621,3 +662,307 @@ class OutboxEventRead(ORMModel):
     correlation_id: Optional[str] = None
     dispatched_at: Optional[datetime] = None
     created_at: datetime
+
+
+class TerritoryBase(ORMModel):
+    name: str = Field(min_length=1, max_length=160)
+    code: str = Field(min_length=1, max_length=60)
+    description: Optional[str] = None
+    parent_id: Optional[UUID] = None
+    criteria: dict[str, Any] = Field(default_factory=dict)
+    owner_id: Optional[UUID] = None
+    priority: int = 0
+
+
+class TerritoryCreate(TerritoryBase):
+    pass
+
+
+class TerritoryUpdate(ORMModel):
+    name: Optional[str] = None
+    code: Optional[str] = None
+    description: Optional[str] = None
+    parent_id: Optional[UUID] = None
+    criteria: Optional[dict[str, Any]] = None
+    owner_id: Optional[UUID] = None
+    priority: Optional[int] = None
+    is_active: Optional[bool] = None
+
+
+class TerritoryRead(TerritoryBase):
+    id: UUID
+    is_active: bool
+    created_at: datetime
+
+
+class QuotaBase(ORMModel):
+    name: str = Field(min_length=1, max_length=160)
+    territory_id: Optional[UUID] = None
+    owner_id: Optional[UUID] = None
+    period_start: date
+    period_end: date
+    target_amount: Decimal = Decimal("0")
+    target_count: int = 0
+    currency: str = "INR"
+    notes: Optional[str] = None
+
+
+class QuotaCreate(QuotaBase):
+    pass
+
+
+class QuotaUpdate(ORMModel):
+    name: Optional[str] = None
+    territory_id: Optional[UUID] = None
+    owner_id: Optional[UUID] = None
+    period_start: Optional[date] = None
+    period_end: Optional[date] = None
+    target_amount: Optional[Decimal] = None
+    target_count: Optional[int] = None
+    currency: Optional[str] = None
+    notes: Optional[str] = None
+    is_active: Optional[bool] = None
+
+
+class QuotaRead(QuotaBase):
+    id: UUID
+    is_active: bool
+    created_at: datetime
+
+
+class CommissionRuleBase(ORMModel):
+    name: str = Field(min_length=1, max_length=160)
+    territory_id: Optional[UUID] = None
+    owner_id: Optional[UUID] = None
+    rate_pct: Decimal = Decimal("0")
+    flat_amount: Decimal = Decimal("0")
+    min_amount: Decimal = Decimal("0")
+    effective_from: Optional[date] = None
+    effective_to: Optional[date] = None
+    notes: Optional[str] = None
+
+
+class CommissionRuleCreate(CommissionRuleBase):
+    pass
+
+
+class CommissionRuleUpdate(ORMModel):
+    name: Optional[str] = None
+    territory_id: Optional[UUID] = None
+    owner_id: Optional[UUID] = None
+    rate_pct: Optional[Decimal] = None
+    flat_amount: Optional[Decimal] = None
+    min_amount: Optional[Decimal] = None
+    effective_from: Optional[date] = None
+    effective_to: Optional[date] = None
+    notes: Optional[str] = None
+    is_active: Optional[bool] = None
+
+
+class CommissionRuleRead(CommissionRuleBase):
+    id: UUID
+    is_active: bool
+    created_at: datetime
+
+
+class CommissionRead(ORMModel):
+    id: UUID
+    deal_id: UUID
+    owner_id: Optional[UUID] = None
+    rule_id: Optional[UUID] = None
+    territory_id: Optional[UUID] = None
+    basis_amount: Decimal
+    rate_pct: Decimal
+    commission_amount: Decimal
+    status: str
+    approved_by_id: Optional[UUID] = None
+    approved_at: Optional[datetime] = None
+    paid_at: Optional[datetime] = None
+    reversed_at: Optional[datetime] = None
+    reversal_reason: Optional[str] = None
+    idempotency_key: str
+    created_at: datetime
+
+
+class CommissionApproveRequest(ORMModel):
+    status: str = Field(pattern="^(approved|paid|reversed)$")
+    reason: Optional[str] = None
+
+
+class DealHandoffRequest(ORMModel):
+    idempotency_key: Optional[str] = None
+    create_order: bool = False
+    lines: list[dict[str, Any]] = Field(default_factory=list)
+    notes: Optional[str] = None
+
+
+class DealHandoffRead(ORMModel):
+    id: UUID
+    deal_id: UUID
+    idempotency_key: str
+    customer_id: Optional[UUID] = None
+    sales_order_id: Optional[UUID] = None
+    status: str
+    mapping: dict[str, Any]
+    error: Optional[str] = None
+    attempts: int
+    completed_at: Optional[datetime] = None
+    created_at: datetime
+
+
+class DealReopenRequest(ORMModel):
+    stage: Optional[str] = None
+    stage_id: Optional[UUID] = None
+    reason: Optional[str] = None
+
+
+class ActivityActionRequest(ORMModel):
+    outcome: Optional[str] = None
+    notes: Optional[str] = None
+    next_follow_up: Optional[date] = None
+
+
+class EmailSendRequest(ORMModel):
+    subject: str = Field(min_length=1, max_length=255)
+    body: str = Field(min_length=1)
+    lead_id: Optional[UUID] = None
+    contact_id: Optional[UUID] = None
+    deal_id: Optional[UUID] = None
+    to: Optional[str] = None
+    link_url: Optional[str] = None
+
+
+class EmailSendResponse(ORMModel):
+    tracking_id: str
+    pixel_url: str
+    click_url: Optional[str] = None
+    unsubscribe_url: str
+    engagement_id: Optional[UUID] = None
+
+
+class EmailEventRead(ORMModel):
+    id: UUID
+    tracking_id: str
+    event_type: str
+    lead_id: Optional[UUID] = None
+    contact_id: Optional[UUID] = None
+    deal_id: Optional[UUID] = None
+    url: Optional[str] = None
+    occurred_at: datetime
+    created_at: datetime
+
+
+class JourneyBase(ORMModel):
+    name: str = Field(min_length=1, max_length=160)
+    description: Optional[str] = None
+    trigger_event: str = Field(min_length=1, max_length=80)
+    status: str = "draft"
+    conditions: dict[str, Any] = Field(default_factory=dict)
+    steps: list[Any] = Field(default_factory=list)
+    reentry: bool = False
+
+
+class JourneyCreate(JourneyBase):
+    pass
+
+
+class JourneyUpdate(ORMModel):
+    name: Optional[str] = None
+    description: Optional[str] = None
+    trigger_event: Optional[str] = None
+    status: Optional[str] = None
+    conditions: Optional[dict[str, Any]] = None
+    steps: Optional[list[Any]] = None
+    reentry: Optional[bool] = None
+    is_active: Optional[bool] = None
+
+
+class JourneyRead(JourneyBase):
+    id: UUID
+    is_active: bool
+    created_at: datetime
+
+
+class JourneyEnrollmentRead(ORMModel):
+    id: UUID
+    journey_id: UUID
+    lead_id: Optional[UUID] = None
+    contact_id: Optional[UUID] = None
+    deal_id: Optional[UUID] = None
+    status: str
+    current_step: int
+    enrolled_at: datetime
+    next_run_at: Optional[datetime] = None
+    completed_at: Optional[datetime] = None
+    created_at: datetime
+
+
+class ContactMergeRequest(ORMModel):
+    duplicate_id: UUID
+
+
+class AttributionRow(ORMModel):
+    source: str
+    leads: int
+    converted: int
+    won_deals: int
+    won_amount: Decimal
+    conversion_rate: float
+
+
+class AttributionReport(ORMModel):
+    by_source: list[dict[str, Any]]
+    by_campaign: list[dict[str, Any]]
+    total_leads: int
+    total_won_amount: Decimal
+
+
+class FunnelReport(ORMModel):
+    leads_total: int
+    leads_contacted: int
+    leads_qualified: int
+    leads_converted: int
+    leads_lost: int
+    deals_total: int
+    deals_open: int
+    deals_won: int
+    deals_lost: int
+    lead_to_deal_rate: float
+    deal_win_rate: float
+    avg_sales_cycle_days: float
+    win_loss_reasons: list[dict[str, Any]]
+    activity_volume: list[dict[str, Any]]
+
+
+class QuotaAttainmentRow(ORMModel):
+    quota_id: UUID
+    name: str
+    owner_id: Optional[UUID] = None
+    territory_id: Optional[UUID] = None
+    period_start: date
+    period_end: date
+    target_amount: Decimal
+    target_count: int
+    achieved_amount: Decimal
+    achieved_count: int
+    attainment_pct: float
+
+
+class QuotaAttainmentReport(ORMModel):
+    quotas: list[QuotaAttainmentRow]
+
+
+class CommissionReport(ORMModel):
+    total_pending: Decimal
+    total_approved: Decimal
+    total_paid: Decimal
+    total_reversed: Decimal
+    by_owner: list[dict[str, Any]]
+
+
+class ActivityWorkQueue(ORMModel):
+    overdue: list[ActivityRead] = Field(default_factory=list)
+    due_today: list[ActivityRead] = Field(default_factory=list)
+    overdue_count: int = 0
+    due_today_count: int = 0
+    items: list[ActivityRead] = Field(default_factory=list)

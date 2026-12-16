@@ -93,12 +93,12 @@ async def record_webhook_event(
 
 async def _whatsapp_consent(
     db: AsyncSession, tenant_id: UUID | None, to: str
-) -> Optional[bool]:
-    from app.modules.crm.models import ConsentRecord, Contact, Lead
+) -> bool:
+    from app.modules.crm.models import ConsentRecord, Contact, Engagement, Lead
 
     target = _phone_digits(to)
     if not target:
-        return None
+        return False
     subject: Contact | Lead | None = None
     for model in (Contact, Lead):
         stmt = select(model).where(model.phone.is_not(None), model.is_active.is_(True))
@@ -111,7 +111,7 @@ async def _whatsapp_consent(
         if subject is not None:
             break
     if subject is None:
-        return None
+        return False
     consent = await db.scalar(
         select(ConsentRecord)
         .where(
@@ -123,19 +123,35 @@ async def _whatsapp_consent(
         .order_by(ConsentRecord.captured_at.desc(), ConsentRecord.created_at.desc())
         .limit(1)
     )
-    if consent is None:
-        return bool(subject.whatsapp_opt_in)
-    if consent.status in {"opted_out", "revoked"}:
+    if consent is not None and consent.status in {"opted_out", "revoked"}:
         return False
-    if consent.status != "opted_in":
-        return None
-    captured_at = consent.captured_at
-    if captured_at is None:
-        return True
-    if captured_at.tzinfo is None:
-        captured_at = captured_at.replace(tzinfo=timezone.utc)
-    age = datetime.now(timezone.utc) - captured_at
-    return age <= timedelta(hours=24)
+    now = datetime.now(timezone.utc)
+    if consent is not None and consent.status == "opted_in":
+        captured_at = consent.captured_at or consent.created_at
+        if captured_at is not None:
+            if captured_at.tzinfo is None:
+                captured_at = captured_at.replace(tzinfo=timezone.utc)
+            if now - captured_at <= timedelta(hours=24):
+                return True
+    elif consent is None and subject.whatsapp_opt_in:
+        captured_at = subject.consent_captured_at or subject.created_at
+        if captured_at is not None:
+            if captured_at.tzinfo is None:
+                captured_at = captured_at.replace(tzinfo=timezone.utc)
+            if now - captured_at <= timedelta(hours=24):
+                return True
+    window = now - timedelta(hours=24)
+    stmt = select(Engagement.id).where(
+        Engagement.tenant_id == subject.tenant_id,
+        Engagement.channel == "whatsapp",
+        Engagement.direction == "inbound",
+        Engagement.occurred_at >= window,
+    )
+    if isinstance(subject, Lead):
+        stmt = stmt.where(Engagement.lead_id == subject.id)
+    else:
+        stmt = stmt.where(Engagement.contact_id == subject.id)
+    return await db.scalar(stmt.limit(1)) is not None
 
 
 async def send_message(
@@ -153,8 +169,10 @@ async def send_message(
     consent: Optional[bool] = None
     if channel == "whatsapp":
         consent = await _whatsapp_consent(db, tenant_id, to)
-        if consent is False:
-            raise ForbiddenError("Recipient has not opted in to WhatsApp messages")
+        if not consent:
+            raise ForbiddenError(
+                "Recipient has not opted in to WhatsApp messages", code="CONSENT_REQUIRED"
+            )
 
     data = {"body": body, "template": template, **(payload or {})}
     if consent is not None:

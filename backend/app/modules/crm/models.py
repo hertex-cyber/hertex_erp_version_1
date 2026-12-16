@@ -48,11 +48,195 @@ class LeadSource(TenantBaseModel):
     utm_pattern: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
 
 
+class Territory(TenantBaseModel):
+    __tablename__ = "crm_territories"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "code", name="uq_crm_territories_tenant_code"),
+    )
+
+    name: Mapped[str] = mapped_column(String(160), nullable=False, index=True)
+    code: Mapped[str] = mapped_column(String(60), nullable=False, index=True)
+    description: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    parent_id: Mapped[Optional[UUID]] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("crm_territories.id", ondelete="SET NULL"), nullable=True
+    )
+    criteria: Mapped[dict[str, Any]] = mapped_column(
+        JSON, default=dict, server_default=text("'{}'"), nullable=False
+    )
+    owner_id: Mapped[Optional[UUID]] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    priority: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+
+
+class Quota(TenantBaseModel):
+    __tablename__ = "crm_quotas"
+
+    name: Mapped[str] = mapped_column(String(160), nullable=False, index=True)
+    territory_id: Mapped[Optional[UUID]] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("crm_territories.id", ondelete="SET NULL"), nullable=True
+    )
+    owner_id: Mapped[Optional[UUID]] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    period_start: Mapped[date] = mapped_column(Date, nullable=False, index=True)
+    period_end: Mapped[date] = mapped_column(Date, nullable=False, index=True)
+    target_amount: Mapped[Decimal] = mapped_column(Numeric(14, 2), default=0, nullable=False)
+    target_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    currency: Mapped[str] = mapped_column(String(3), default="INR", nullable=False)
+    notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+
+
+class CommissionRule(TenantBaseModel):
+    __tablename__ = "crm_commission_rules"
+
+    name: Mapped[str] = mapped_column(String(160), nullable=False, index=True)
+    territory_id: Mapped[Optional[UUID]] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("crm_territories.id", ondelete="SET NULL"), nullable=True
+    )
+    owner_id: Mapped[Optional[UUID]] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    rate_pct: Mapped[Decimal] = mapped_column(Numeric(5, 2), default=0, nullable=False)
+    flat_amount: Mapped[Decimal] = mapped_column(Numeric(14, 2), default=0, nullable=False)
+    min_amount: Mapped[Decimal] = mapped_column(Numeric(14, 2), default=0, nullable=False)
+    effective_from: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    effective_to: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+
+
+class Commission(TenantBaseModel):
+    __tablename__ = "crm_commissions"
+    __table_args__ = (
+        UniqueConstraint(
+            "tenant_id", "idempotency_key", name="uq_crm_commissions_tenant_idempotency"
+        ),
+    )
+
+    deal_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("crm_deals.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    owner_id: Mapped[Optional[UUID]] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    rule_id: Mapped[Optional[UUID]] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey("crm_commission_rules.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    territory_id: Mapped[Optional[UUID]] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("crm_territories.id", ondelete="SET NULL"), nullable=True
+    )
+    basis_amount: Mapped[Decimal] = mapped_column(Numeric(14, 2), default=0, nullable=False)
+    rate_pct: Mapped[Decimal] = mapped_column(Numeric(5, 2), default=0, nullable=False)
+    commission_amount: Mapped[Decimal] = mapped_column(Numeric(14, 2), default=0, nullable=False)
+    status: Mapped[str] = mapped_column(String(20), default="pending", nullable=False, index=True)
+    approved_by_id: Mapped[Optional[UUID]] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    approved_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    paid_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    reversed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    reversal_reason: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    idempotency_key: Mapped[str] = mapped_column(String(160), nullable=False)
+
+
+class DealHandoff(TenantBaseModel):
+    __tablename__ = "crm_deal_handoffs"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "deal_id", name="uq_crm_deal_handoffs_tenant_deal"),
+        UniqueConstraint(
+            "tenant_id", "idempotency_key", name="uq_crm_deal_handoffs_tenant_idempotency"
+        ),
+    )
+
+    deal_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("crm_deals.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    idempotency_key: Mapped[str] = mapped_column(String(160), nullable=False)
+    customer_id: Mapped[Optional[UUID]] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("customers.id", ondelete="SET NULL"), nullable=True
+    )
+    sales_order_id: Mapped[Optional[UUID]] = mapped_column(PGUUID(as_uuid=True), nullable=True)
+    status: Mapped[str] = mapped_column(String(30), default="pending", nullable=False, index=True)
+    mapping: Mapped[dict[str, Any]] = mapped_column(
+        JSON, default=dict, server_default=text("'{}'"), nullable=False
+    )
+    error: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    completed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class EmailEvent(TenantBaseModel):
+    __tablename__ = "crm_email_events"
+
+    tracking_id: Mapped[str] = mapped_column(String(80), nullable=False, index=True)
+    event_type: Mapped[str] = mapped_column(String(30), nullable=False, index=True)
+    lead_id: Mapped[Optional[UUID]] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("crm_leads.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    contact_id: Mapped[Optional[UUID]] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("crm_contacts.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    deal_id: Mapped[Optional[UUID]] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("crm_deals.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    url: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
+    user_agent: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    ip_address: Mapped[Optional[str]] = mapped_column(String(60), nullable=True)
+    occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
+
+
+class Journey(TenantBaseModel):
+    __tablename__ = "crm_journeys"
+
+    name: Mapped[str] = mapped_column(String(160), nullable=False, index=True)
+    description: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    trigger_event: Mapped[str] = mapped_column(String(80), nullable=False, index=True)
+    status: Mapped[str] = mapped_column(String(20), default="draft", nullable=False, index=True)
+    conditions: Mapped[dict[str, Any]] = mapped_column(
+        JSON, default=dict, server_default=text("'{}'"), nullable=False
+    )
+    steps: Mapped[list[Any]] = mapped_column(
+        JSON, default=list, server_default=text("'[]'"), nullable=False
+    )
+    reentry: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+
+
+class JourneyEnrollment(TenantBaseModel):
+    __tablename__ = "crm_journey_enrollments"
+    __table_args__ = (
+        UniqueConstraint(
+            "tenant_id", "journey_id", "lead_id", name="uq_crm_journey_enrollments_tenant_journey_lead"
+        ),
+    )
+
+    journey_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("crm_journeys.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    lead_id: Mapped[Optional[UUID]] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("crm_leads.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    contact_id: Mapped[Optional[UUID]] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("crm_contacts.id", ondelete="SET NULL"), nullable=True
+    )
+    deal_id: Mapped[Optional[UUID]] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("crm_deals.id", ondelete="SET NULL"), nullable=True
+    )
+    status: Mapped[str] = mapped_column(String(20), default="active", nullable=False, index=True)
+    current_step: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    enrolled_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    next_run_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    completed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    error: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+
+
 class Company(TenantBaseModel):
     __tablename__ = "crm_companies"
 
     name: Mapped[str] = mapped_column(String(200), nullable=False, index=True)
     industry: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
+    source: Mapped[Optional[str]] = mapped_column(String(60), nullable=True)
     website: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     gstin: Mapped[Optional[str]] = mapped_column(String(30), nullable=True)
     email: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
@@ -100,6 +284,10 @@ class Contact(TenantBaseModel):
     linked_customer_id: Mapped[Optional[UUID]] = mapped_column(
         PGUUID(as_uuid=True), ForeignKey("customers.id", ondelete="SET NULL"), nullable=True
     )
+    owner_id: Mapped[Optional[UUID]] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    dedupe_key: Mapped[Optional[str]] = mapped_column(String(255), nullable=True, index=True)
     notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
 
     company: Mapped[Optional[Company]] = relationship(back_populates="contacts", lazy="selectin")
@@ -147,6 +335,9 @@ class Lead(TenantBaseModel):
     converted_deal_id: Mapped[Optional[UUID]] = mapped_column(
         PGUUID(as_uuid=True), ForeignKey("crm_deals.id", ondelete="SET NULL"), nullable=True
     )
+    territory_id: Mapped[Optional[UUID]] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("crm_territories.id", ondelete="SET NULL"), nullable=True
+    )
     lost_reason: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     next_follow_up: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
@@ -185,6 +376,17 @@ class Deal(TenantBaseModel):
     lost_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     lost_reason: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     won_event_id: Mapped[Optional[str]] = mapped_column(String(120), nullable=True, index=True)
+    territory_id: Mapped[Optional[UUID]] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("crm_territories.id", ondelete="SET NULL"), nullable=True
+    )
+    linked_customer_id: Mapped[Optional[UUID]] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("customers.id", ondelete="SET NULL"), nullable=True
+    )
+    handoff_status: Mapped[str] = mapped_column(
+        String(20), default="pending", server_default=text("'pending'"), nullable=False
+    )
+    handoff_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    handoff_error: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
 
 
 class Activity(TenantBaseModel):
@@ -197,6 +399,11 @@ class Activity(TenantBaseModel):
     related_id: Mapped[Optional[UUID]] = mapped_column(PGUUID(as_uuid=True), nullable=True)
     due_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     completed: Mapped[bool] = mapped_column(Boolean, default=False)
+    status: Mapped[str] = mapped_column(
+        String(20), default="planned", server_default=text("'planned'"), nullable=False, index=True
+    )
+    completed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    cancelled_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     outcome: Mapped[Optional[str]] = mapped_column(String(80), nullable=True)
     channel_message_id: Mapped[Optional[UUID]] = mapped_column(
         PGUUID(as_uuid=True), ForeignKey("channel_messages.id", ondelete="SET NULL"), nullable=True

@@ -17,22 +17,36 @@ from app.modules.crm.models import (
     Call,
     CallAssessment,
     CallTranscript,
+    Commission,
+    CommissionRule,
     Company,
     ConsentRecord,
     Contact,
     Deal,
+    DealHandoff,
+    EmailEvent,
     Engagement,
     InboxAssignment,
+    Journey,
+    JourneyEnrollment,
     Lead,
     LeadSource,
     OutboxEvent,
+    Quota,
     ScoreFact,
     SocialAccount,
+    SocialMessage,
     SocialPost,
     Stage,
+    Territory,
 )
 from app.modules.crm.schemas import (
+    ActivityActionRequest,
+    CommissionApproveRequest,
+    DealHandoffRequest,
+    DealReopenRequest,
     DealStageRequest,
+    EmailSendRequest,
     EngagementCreate,
     LeadConvertRequest,
     SocialPostCreate,
@@ -239,7 +253,9 @@ async def find_or_create_lead(
         )
         db.add(lead)
         await db.flush()
+        await assign_territory(db, tenant_id, lead, lead_context(lead))
         await rescore_lead(db, lead, source_event_id=f"lead:{lead.id}:created", commit=False)
+        await enroll_journeys(db, tenant_id, "lead.created", lead=lead)
     else:
         if whatsapp_opt_in and not lead.whatsapp_opt_in:
             lead.whatsapp_opt_in = True
@@ -521,8 +537,10 @@ async def convert_lead(
             tenant_id=require_tenant(user),
             created_by_id=user.id,
             name=lead.company_name,
+            source=lead.source,
             email=lead.email,
             phone=lead.phone,
+            owner_id=lead.owner_id,
         )
         db.add(company)
         await db.flush()
@@ -540,6 +558,8 @@ async def convert_lead(
             email=lead.email,
             phone=lead.phone,
             whatsapp_opt_in=lead.whatsapp_opt_in,
+            owner_id=lead.owner_id,
+            dedupe_key=dedupe_key(lead.email, lead.phone),
         )
         db.add(contact)
         await db.flush()
@@ -571,9 +591,17 @@ async def convert_lead(
         * Decimal((stage.probability_default if stage else 20) / 100),
         expected_close_date=request.expected_close_date,
         owner_id=lead.owner_id or user.id,
+        territory_id=lead.territory_id,
     )
     db.add(deal)
     await db.flush()
+    if deal.territory_id is None:
+        await assign_territory(
+            db,
+            require_tenant(user),
+            deal,
+            {**lead_context(lead), "amount": str(deal.amount or 0)},
+        )
     weighted = Decimal(deal.amount or 0) * Decimal(deal.probability or 0) / Decimal(100)
     deal.weighted_amount = weighted.quantize(Decimal("0.01"))
 
@@ -630,7 +658,13 @@ async def transition_deal(
     request: DealStageRequest,
 ) -> Deal:
     deal = await get_scoped(db, Deal, deal_id, user)
-    if deal.won_at or deal.lost_at:
+    if deal.won_at:
+        if action == "win":
+            return deal
+        raise ConflictError("Deal is already closed")
+    if deal.lost_at:
+        if action == "lose":
+            return deal
         raise ConflictError("Deal is already closed")
 
     stage = None
@@ -642,6 +676,10 @@ async def transition_deal(
         )
 
     if action == "win":
+        if (deal.amount or Decimal("0")) <= 0:
+            raise ValidationError("A deal needs an amount greater than zero before it can be won")
+        if await _count_deal_activities(db, require_tenant(user), deal) < 1:
+            raise ValidationError("Log at least one activity before closing a deal as won")
         stage = stage or await db.scalar(
             select(Stage).where(Stage.tenant_id == require_tenant(user), Stage.is_won.is_(True))
         )
@@ -654,6 +692,8 @@ async def transition_deal(
         deal.won_event_id = f"deal.won:{deal.id}"
         event_type = "deal.won"
     elif action == "lose":
+        if not (request.reason or "").strip():
+            raise ValidationError("A lost reason is required")
         stage = stage or await db.scalar(
             select(Stage).where(Stage.tenant_id == require_tenant(user), Stage.is_lost.is_(True))
         )
@@ -668,6 +708,8 @@ async def transition_deal(
     else:
         if stage is None:
             raise ValidationError("A target stage is required")
+        if stage.is_won or stage.is_lost:
+            raise ValidationError("Use the win/lose action to close a deal")
         current = await db.scalar(
             select(Stage).where(
                 Stage.tenant_id == require_tenant(user), Stage.code == deal.stage
@@ -697,9 +739,21 @@ async def transition_deal(
             lead.lost_reason = request.reason
             await rescore_lead(db, lead, user=user, source_event_id=f"deal.lost:{deal.id}:score", commit=False)
 
+    tenant_id = require_tenant(user)
+    if event_type == "deal.won":
+        await calculate_commissions_for_deal(db, tenant_id, deal)
+        if deal.lead_id:
+            lead = await db.scalar(select(Lead).where(Lead.id == deal.lead_id))
+            if lead is not None:
+                await enroll_journeys(
+                    db, tenant_id, "deal.won", lead=lead, deal=deal
+                )
+    elif event_type == "deal.lost":
+        await reverse_commissions_for_deal(db, tenant_id, deal.id, request.reason or "Deal lost")
+
     await enqueue_outbox(
         db,
-        require_tenant(user),
+        tenant_id,
         event_type,
         entity_type="Deal",
         entity_id=deal.id,
@@ -799,6 +853,17 @@ async def create_engagement(db: AsyncSession, user: User, request: EngagementCre
         raise ConflictError("Engagement already exists")
     await db.commit()
     await db.refresh(engagement)
+    await publish(
+        "engagement.received",
+        {
+            "tenant_id": str(require_tenant(user)),
+            "engagement_id": str(engagement.id),
+            "lead_id": str(engagement.lead_id) if engagement.lead_id else None,
+            "contact_id": str(engagement.contact_id) if engagement.contact_id else None,
+            "deal_id": str(engagement.deal_id) if engagement.deal_id else None,
+            "channel": engagement.channel,
+        },
+    )
     return engagement
 
 
@@ -1096,3 +1161,1238 @@ async def lead_score_explanation(db: AsyncSession, user: User, lead_id: UUID) ->
         "top_features": top_features,
         "facts": facts,
     }
+
+
+def _criteria_match(criteria: dict[str, Any], context: dict[str, Any]) -> bool:
+    if not criteria:
+        return True
+    for key, expected in criteria.items():
+        actual = context.get(key)
+        if key == "min_value":
+            try:
+                if Decimal(str(context.get("amount") or 0)) < Decimal(str(expected)):
+                    return False
+            except Exception:
+                continue
+        elif key == "max_value":
+            try:
+                if Decimal(str(context.get("amount") or 0)) > Decimal(str(expected)):
+                    return False
+            except Exception:
+                continue
+        elif expected in (None, ""):
+            continue
+        elif actual is None or str(actual).strip().lower() != str(expected).strip().lower():
+            return False
+    return True
+
+
+def lead_context(lead: Lead) -> dict[str, Any]:
+    return {
+        "source": lead.source,
+        "utm_source": lead.utm_source,
+        "utm_medium": lead.utm_medium,
+        "utm_campaign": lead.utm_campaign,
+        "company_name": lead.company_name,
+        "amount": str(lead.estimated_value or 0),
+    }
+
+
+async def assign_territory(
+    db: AsyncSession,
+    tenant_id: UUID,
+    subject: Any,
+    context: dict[str, Any],
+) -> Optional[Territory]:
+    if getattr(subject, "territory_id", None):
+        return None
+    territories = list(
+        (
+            await db.scalars(
+                select(Territory)
+                .where(Territory.tenant_id == tenant_id, Territory.is_active.is_(True))
+                .order_by(Territory.priority.desc(), Territory.created_at.asc())
+            )
+        ).all()
+    )
+    for territory in territories:
+        if _criteria_match(territory.criteria or {}, context):
+            subject.territory_id = territory.id
+            if territory.owner_id and not getattr(subject, "owner_id", None):
+                subject.owner_id = territory.owner_id
+            return territory
+    return None
+
+
+async def _count_deal_activities(db: AsyncSession, tenant_id: UUID, deal: Deal) -> int:
+    from sqlalchemy import func as sa_func
+
+    linked_ids = {deal.id}
+    if deal.lead_id:
+        linked_ids.add(deal.lead_id)
+    if deal.contact_id:
+        linked_ids.add(deal.contact_id)
+    stmt = select(sa_func.count(Activity.id)).where(
+        Activity.tenant_id == tenant_id,
+        Activity.is_active.is_(True),
+        Activity.status != "cancelled",
+        Activity.related_id.in_(linked_ids),
+    )
+    return int((await db.scalar(stmt)) or 0)
+
+
+async def reopen_deal(
+    db: AsyncSession, user: User, deal_id: UUID, request: DealReopenRequest
+) -> Deal:
+    deal = await get_scoped(db, Deal, deal_id, user)
+    if not deal.won_at and not deal.lost_at:
+        raise ConflictError("Deal is already open")
+    target = None
+    if request.stage_id:
+        target = await get_scoped(db, Stage, request.stage_id, user)
+    elif request.stage:
+        target = await db.scalar(
+            select(Stage).where(
+                Stage.tenant_id == require_tenant(user), Stage.code == request.stage
+            )
+        )
+    if target is None:
+        target = await db.scalar(
+            select(Stage).where(
+                Stage.tenant_id == require_tenant(user),
+                Stage.code == "negotiation",
+                Stage.is_active.is_(True),
+            )
+        )
+    if target is not None and (target.is_won or target.is_lost):
+        raise ValidationError("A reopened deal must return to an open stage")
+    deal.stage = target.code if target else "negotiation"
+    deal.stage_id = target.id if target else None
+    deal.probability = target.probability_default if target else 50
+    deal.won_at = None
+    deal.lost_at = None
+    deal.lost_reason = None
+    deal.won_event_id = None
+    deal.weighted_amount = (
+        Decimal(deal.amount or 0) * Decimal(deal.probability or 0) / Decimal(100)
+    ).quantize(Decimal("0.01"))
+    if deal.lead_id:
+        lead = await db.scalar(select(Lead).where(Lead.id == deal.lead_id))
+        if lead is not None:
+            lead.status = "negotiation"
+            lead.lost_reason = None
+            await rescore_lead(db, lead, user=user, source_event_id=f"deal.reopened:{deal.id}", commit=False)
+    await reverse_commissions_for_deal(
+        db, require_tenant(user), deal.id, request.reason or "Deal reopened"
+    )
+    await enqueue_outbox(
+        db,
+        require_tenant(user),
+        "deal.reopened",
+        entity_type="Deal",
+        entity_id=deal.id,
+        payload={"deal_id": str(deal.id), "stage": deal.stage},
+    )
+    await record_audit(
+        db,
+        user=user,
+        action="reopen",
+        module="crm",
+        entity="Deal",
+        entity_id=deal.id,
+        changes={"stage": deal.stage, "reason": request.reason},
+    )
+    await db.commit()
+    await db.refresh(deal)
+    return deal
+
+
+async def _apply_deal_handoff(
+    db: AsyncSession,
+    deal: Deal,
+    tenant_id: UUID,
+    *,
+    actor_id: Optional[UUID],
+    idempotency_key: str,
+    create_order: bool = False,
+    lines: Optional[list[dict[str, Any]]] = None,
+    notes: Optional[str] = None,
+) -> DealHandoff:
+    from app.modules.sales.service import (
+        create_draft_order_from_handoff,
+        find_or_create_customer,
+    )
+
+    existing = await db.scalar(
+        select(DealHandoff).where(
+            DealHandoff.tenant_id == tenant_id, DealHandoff.deal_id == deal.id
+        )
+    )
+    if existing is not None and existing.status == "completed":
+        if not create_order or existing.sales_order_id:
+            return existing
+    if existing is None:
+        existing = DealHandoff(
+            tenant_id=tenant_id,
+            created_by_id=actor_id,
+            deal_id=deal.id,
+            idempotency_key=idempotency_key,
+        )
+        db.add(existing)
+    elif existing.idempotency_key != idempotency_key and idempotency_key:
+        existing.idempotency_key = idempotency_key
+    existing.attempts = (existing.attempts or 0) + 1
+
+    company = (
+        await db.scalar(select(Company).where(Company.id == deal.company_id))
+        if deal.company_id
+        else None
+    )
+    contact = (
+        await db.scalar(select(Contact).where(Contact.id == deal.contact_id))
+        if deal.contact_id
+        else None
+    )
+    if not deal.won_at:
+        raise ValidationError("Only won deals can be handed off to Sales")
+    customer_name = (
+        (company.name if company and company.name else None)
+        or deal.name
+        or (contact.first_name if contact else "CRM customer")
+    )
+    email = (company.email if company else None) or (contact.email if contact else None)
+    phone = (contact.phone if contact else None) or (company.phone if company else None)
+    gstin = company.gstin if company else None
+    mapping = {
+        "deal_id": str(deal.id),
+        "customer_name": customer_name,
+        "email": email,
+        "phone": phone,
+        "gstin": gstin,
+        "amount": str(deal.amount),
+        "company_id": str(company.id) if company else None,
+        "contact_id": str(contact.id) if contact else None,
+    }
+    try:
+        customer, created = await find_or_create_customer(
+            db,
+            tenant_id=tenant_id,
+            actor_id=actor_id,
+            name=customer_name,
+            email=email,
+            phone=phone,
+            gstin=gstin,
+            billing_address=company.address if company else None,
+            notes=f"Created from CRM deal {deal.id}",
+        )
+        mapping["customer_created"] = created
+        deal.linked_customer_id = customer.id
+        if company is not None:
+            company.linked_customer_id = customer.id
+        if contact is not None:
+            contact.linked_customer_id = customer.id
+
+        sales_order = None
+        if create_order:
+            sales_order = await create_draft_order_from_handoff(
+                db,
+                tenant_id=tenant_id,
+                actor_id=actor_id,
+                customer_id=customer.id,
+                lines=lines or [],
+                notes=notes,
+                deal_name=deal.name,
+            )
+            mapping["sales_order_id"] = str(sales_order.id)
+        if sales_order is not None:
+            existing.sales_order_id = sales_order.id
+        existing.customer_id = customer.id
+        existing.mapping = mapping
+        existing.status = "completed"
+        existing.error = None
+        existing.completed_at = _now()
+        deal.handoff_status = "completed"
+        deal.handoff_at = existing.completed_at
+        deal.handoff_error = None
+    except Exception as exc:
+        existing.status = "failed"
+        existing.error = str(exc)[:500]
+        deal.handoff_status = "failed"
+        deal.handoff_error = str(exc)[:500]
+        await db.flush()
+        raise
+    await db.flush()
+    return existing
+
+
+async def handoff_deal(
+    db: AsyncSession, user: User, deal_id: UUID, request: DealHandoffRequest
+) -> DealHandoff:
+    deal = await get_scoped(db, Deal, deal_id, user)
+    if not deal.won_at:
+        raise ValidationError("Only won deals can be handed off to Sales")
+    tenant_id = require_tenant(user)
+    idempotency_key = request.idempotency_key or f"deal:{deal.id}"
+    if request.idempotency_key:
+        cached = await db.scalar(
+            select(DealHandoff).where(
+                DealHandoff.tenant_id == tenant_id,
+                DealHandoff.idempotency_key == request.idempotency_key,
+            )
+        )
+        if cached is not None and cached.status == "completed":
+            return cached
+    already = await db.scalar(
+        select(DealHandoff).where(
+            DealHandoff.tenant_id == tenant_id, DealHandoff.deal_id == deal.id
+        )
+    )
+    if (
+        already is not None
+        and already.status == "completed"
+        and (not request.create_order or already.sales_order_id)
+    ):
+        return already
+    handoff = await _apply_deal_handoff(
+        db,
+        deal,
+        tenant_id,
+        actor_id=user.id,
+        idempotency_key=idempotency_key,
+        create_order=request.create_order,
+        lines=[line for line in request.lines if isinstance(line, dict)],
+        notes=request.notes,
+    )
+    await enqueue_outbox(
+        db,
+        tenant_id,
+        "deal.handed_off",
+        entity_type="DealHandoff",
+        entity_id=handoff.id,
+        payload={
+            "deal_id": str(deal.id),
+            "customer_id": str(handoff.customer_id) if handoff.customer_id else None,
+            "sales_order_id": str(handoff.sales_order_id) if handoff.sales_order_id else None,
+        },
+    )
+    await record_audit(
+        db,
+        user=user,
+        action="handoff",
+        module="crm",
+        entity="Deal",
+        entity_id=deal.id,
+        changes={
+            "customer_id": str(handoff.customer_id) if handoff.customer_id else None,
+            "sales_order_id": str(handoff.sales_order_id) if handoff.sales_order_id else None,
+        },
+    )
+    await db.commit()
+    await db.refresh(handoff)
+    return handoff
+
+
+async def process_deal_handoff(
+    db: AsyncSession, tenant_id: UUID, deal_id: UUID, *, actor_id: Optional[UUID] = None
+) -> Optional[DealHandoff]:
+    deal = await db.scalar(
+        select(Deal).where(Deal.id == deal_id, Deal.tenant_id == tenant_id)
+    )
+    if deal is None or not deal.won_at:
+        return None
+    if deal.handoff_status == "completed" and deal.linked_customer_id:
+        return await db.scalar(
+            select(DealHandoff).where(
+                DealHandoff.tenant_id == tenant_id, DealHandoff.deal_id == deal.id
+            )
+        )
+    return await _apply_deal_handoff(
+        db,
+        deal,
+        tenant_id,
+        actor_id=actor_id,
+        idempotency_key=f"deal:{deal.id}",
+    )
+
+
+async def get_deal_handoff(db: AsyncSession, user: User, deal_id: UUID) -> DealHandoff:
+    deal = await get_scoped(db, Deal, deal_id, user)
+    handoff = await db.scalar(
+        select(DealHandoff).where(
+            DealHandoff.tenant_id == require_tenant(user), DealHandoff.deal_id == deal.id
+        )
+    )
+    if handoff is None:
+        raise NotFoundError("Deal handoff not found")
+    return handoff
+
+
+async def calculate_commissions_for_deal(
+    db: AsyncSession, tenant_id: UUID, deal: Deal
+) -> list[Commission]:
+    if not deal.owner_id or (deal.amount or Decimal("0")) <= 0:
+        return []
+    today = _now().date()
+    rules = list(
+        (
+            await db.scalars(
+                select(CommissionRule).where(
+                    CommissionRule.tenant_id == tenant_id,
+                    CommissionRule.is_active.is_(True),
+                )
+            )
+        ).all()
+    )
+    specific = [
+        rule
+        for rule in rules
+        if rule.owner_id == deal.owner_id
+        and (rule.territory_id is None or rule.territory_id == deal.territory_id)
+    ]
+    territory_rules = [
+        rule
+        for rule in rules
+        if rule.owner_id is None
+        and rule.territory_id is not None
+        and rule.territory_id == deal.territory_id
+    ]
+    global_rules = [
+        rule for rule in rules if rule.owner_id is None and rule.territory_id is None
+    ]
+    candidates = specific or territory_rules or global_rules
+    created: list[Commission] = []
+    for rule in candidates:
+        if rule.effective_from and today < rule.effective_from:
+            continue
+        if rule.effective_to and today > rule.effective_to:
+            continue
+        if (deal.amount or Decimal("0")) < (rule.min_amount or Decimal("0")):
+            continue
+        key = f"deal:{deal.id}:rule:{rule.id}:owner:{deal.owner_id}"
+        existing = await db.scalar(
+            select(Commission).where(
+                Commission.tenant_id == tenant_id, Commission.idempotency_key == key
+            )
+        )
+        if existing is not None:
+            continue
+        commission_amount = (
+            Decimal(deal.amount or 0) * Decimal(rule.rate_pct or 0) / Decimal(100)
+            + Decimal(rule.flat_amount or 0)
+        ).quantize(Decimal("0.01"))
+        commission = Commission(
+            tenant_id=tenant_id,
+            deal_id=deal.id,
+            owner_id=deal.owner_id,
+            rule_id=rule.id,
+            territory_id=deal.territory_id,
+            basis_amount=deal.amount,
+            rate_pct=rule.rate_pct,
+            commission_amount=commission_amount,
+            status="pending",
+            idempotency_key=key,
+        )
+        db.add(commission)
+        created.append(commission)
+    await db.flush()
+    return created
+
+
+async def reverse_commissions_for_deal(
+    db: AsyncSession, tenant_id: UUID, deal_id: UUID, reason: str
+) -> int:
+    rows = list(
+        (
+            await db.scalars(
+                select(Commission).where(
+                    Commission.tenant_id == tenant_id,
+                    Commission.deal_id == deal_id,
+                    Commission.status != "reversed",
+                )
+            )
+        ).all()
+    )
+    now = _now()
+    for row in rows:
+        row.status = "reversed"
+        row.reversed_at = now
+        row.reversal_reason = reason
+    await db.flush()
+    return len(rows)
+
+
+async def update_commission_status(
+    db: AsyncSession, user: User, commission_id: UUID, request: CommissionApproveRequest
+) -> Commission:
+    commission = await get_scoped(db, Commission, commission_id, user)
+    transitions = {
+        "approved": {"pending"},
+        "paid": {"approved"},
+        "reversed": {"pending", "approved", "paid"},
+    }
+    target = request.status
+    if target not in transitions:
+        raise ValidationError("Unknown commission status")
+    if commission.status == target:
+        return commission
+    if commission.status not in transitions[target]:
+        raise ConflictError(f"Cannot move commission from {commission.status} to {target}")
+    now = _now()
+    commission.status = target
+    if target == "approved":
+        commission.approved_by_id = user.id
+        commission.approved_at = now
+    elif target == "paid":
+        commission.paid_at = now
+    elif target == "reversed":
+        commission.reversed_at = now
+        commission.reversal_reason = request.reason
+    await record_audit(
+        db,
+        user=user,
+        action=target,
+        module="crm",
+        entity="Commission",
+        entity_id=commission.id,
+        changes={"status": target, "reason": request.reason},
+    )
+    await db.commit()
+    await db.refresh(commission)
+    return commission
+
+
+async def complete_activity(
+    db: AsyncSession, user: User, activity_id: UUID, request: ActivityActionRequest
+) -> Activity:
+    activity = await get_scoped(db, Activity, activity_id, user)
+    if activity.status == "cancelled":
+        raise ConflictError("A cancelled activity cannot be completed")
+    if activity.completed:
+        return activity
+    outcome = (request.outcome or activity.outcome or "").strip()
+    if not outcome:
+        raise ValidationError("An outcome is required to complete an activity")
+    now = _now()
+    activity.outcome = outcome
+    if request.notes:
+        activity.notes = (
+            f"{activity.notes}\n{request.notes}".strip() if activity.notes else request.notes
+        )
+    activity.completed = True
+    activity.status = "completed"
+    activity.completed_at = now
+    tenant_id = require_tenant(user)
+    lead_id = activity.related_id if activity.related_entity == "lead" else None
+    contact_id = activity.related_id if activity.related_entity == "contact" else None
+    deal_id = activity.related_id if activity.related_entity == "deal" else None
+    if deal_id and not lead_id:
+        deal = await db.scalar(select(Deal).where(Deal.id == deal_id))
+        if deal is not None:
+            lead_id = deal.lead_id
+            contact_id = contact_id or deal.contact_id
+    channel = activity.activity_type if activity.activity_type in {"call", "email", "meeting", "whatsapp"} else "task"
+    await record_engagement(
+        db,
+        tenant_id,
+        channel=channel,
+        direction="outbound",
+        occurred_at=now,
+        lead_id=lead_id,
+        contact_id=contact_id,
+        deal_id=deal_id,
+        summary=f"{activity.subject}: {outcome}"[:250],
+        payload={"activity_id": str(activity.id), "outcome": outcome},
+        external_ref=f"activity:{activity.id}:completed",
+        actor_id=user.id,
+        commit=False,
+    )
+    if request.next_follow_up and lead_id:
+        lead = await db.scalar(select(Lead).where(Lead.id == lead_id))
+        if lead is not None:
+            lead.next_follow_up = request.next_follow_up
+    await record_audit(
+        db,
+        user=user,
+        action="complete",
+        module="crm",
+        entity="Activity",
+        entity_id=activity.id,
+        changes={"outcome": outcome},
+    )
+    await db.commit()
+    await db.refresh(activity)
+    await publish(
+        "activity.completed",
+        {
+            "tenant_id": str(tenant_id),
+            "activity_id": str(activity.id),
+            "outcome": outcome,
+        },
+    )
+    return activity
+
+
+async def cancel_activity(
+    db: AsyncSession, user: User, activity_id: UUID, request: ActivityActionRequest
+) -> Activity:
+    activity = await get_scoped(db, Activity, activity_id, user)
+    if activity.completed:
+        raise ConflictError("A completed activity cannot be cancelled")
+    if activity.status == "cancelled":
+        return activity
+    activity.status = "cancelled"
+    activity.cancelled_at = _now()
+    if request.notes:
+        activity.notes = (
+            f"{activity.notes}\n{request.notes}".strip() if activity.notes else request.notes
+        )
+    await record_audit(
+        db,
+        user=user,
+        action="cancel",
+        module="crm",
+        entity="Activity",
+        entity_id=activity.id,
+        changes={"notes": request.notes},
+    )
+    await db.commit()
+    await db.refresh(activity)
+    return activity
+
+
+async def remind_activity(db: AsyncSession, user: User, activity_id: UUID) -> Activity:
+    activity = await get_scoped(db, Activity, activity_id, user)
+    if activity.completed or activity.status == "cancelled":
+        raise ConflictError("Only planned activities can be reminded")
+    activity.reminder_sent_at = _now()
+    await enqueue_outbox(
+        db,
+        require_tenant(user),
+        "activity.reminder",
+        entity_type="Activity",
+        entity_id=activity.id,
+        payload={
+            "activity_id": str(activity.id),
+            "subject": activity.subject,
+            "due_at": str(activity.due_at) if activity.due_at else None,
+        },
+    )
+    await record_audit(
+        db,
+        user=user,
+        action="remind",
+        module="crm",
+        entity="Activity",
+        entity_id=activity.id,
+        changes={"reminder_sent_at": str(activity.reminder_sent_at)},
+    )
+    await db.commit()
+    await db.refresh(activity)
+    await publish(
+        "activity.reminder",
+        {
+            "tenant_id": str(require_tenant(user)),
+            "activity_id": str(activity.id),
+            "subject": activity.subject,
+        },
+    )
+    return activity
+
+
+async def activity_work_queue(db: AsyncSession, user: User) -> dict[str, Any]:
+    now = _now()
+    stmt = tenant_scoped(select(Activity), Activity, user).where(
+        Activity.is_active.is_(True),
+        Activity.completed.is_(False),
+        Activity.status == "planned",
+        Activity.due_at.is_not(None),
+    )
+    rows = list((await db.scalars(stmt.order_by(Activity.due_at.asc()))).all())
+    overdue = [row for row in rows if row.due_at is not None and _as_utc(row.due_at) < now]
+    due_today = [
+        row
+        for row in rows
+        if row.due_at is not None
+        and _as_utc(row.due_at) >= now
+        and _as_utc(row.due_at).date() == now.date()
+    ]
+    return {
+        "overdue": overdue,
+        "due_today": due_today,
+        "overdue_count": len(overdue),
+        "due_today_count": len(due_today),
+        "items": overdue + due_today,
+    }
+
+
+def _as_utc(value: datetime) -> datetime:
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value
+
+
+async def merge_contacts(
+    db: AsyncSession, user: User, primary_id: UUID, duplicate_id: UUID
+) -> Contact:
+    primary = await get_scoped(db, Contact, primary_id, user)
+    duplicate = await get_scoped(db, Contact, duplicate_id, user)
+    if primary.id == duplicate.id:
+        raise ValidationError("Cannot merge a contact into itself")
+    for model, field in (
+        (Deal, "contact_id"),
+        (Engagement, "contact_id"),
+        (Call, "contact_id"),
+        (InboxAssignment, "contact_id"),
+        (EmailEvent, "contact_id"),
+        (SocialMessage, "contact_id"),
+        (JourneyEnrollment, "contact_id"),
+    ):
+        rows = await db.scalars(
+            select(model).where(
+                model.tenant_id == require_tenant(user), getattr(model, field) == duplicate.id
+            )
+        )
+        for row in rows:
+            setattr(row, field, primary.id)
+    consent_rows = await db.scalars(
+        select(ConsentRecord).where(
+            ConsentRecord.tenant_id == require_tenant(user),
+            ConsentRecord.subject_type == "contact",
+            ConsentRecord.subject_id == duplicate.id,
+        )
+    )
+    for row in consent_rows:
+        row.subject_id = primary.id
+    for field in ("email", "phone", "title", "company_id", "wa_id"):
+        if not getattr(primary, field) and getattr(duplicate, field):
+            setattr(primary, field, getattr(duplicate, field))
+    primary.dedupe_key = dedupe_key(primary.email, primary.phone)
+    duplicate.is_active = False
+    duplicate.notes = f"{duplicate.notes or ''}\nMerged into {primary.id}".strip()
+    await record_audit(
+        db,
+        user=user,
+        action="merge",
+        module="crm",
+        entity="Contact",
+        entity_id=primary.id,
+        changes={"duplicate_id": str(duplicate.id)},
+    )
+    await db.commit()
+    await db.refresh(primary)
+    return primary
+
+
+async def attribution_report(db: AsyncSession, user: User) -> dict[str, Any]:
+    leads = list((await db.scalars(tenant_scoped(select(Lead), Lead, user))).all())
+    deals = list((await db.scalars(tenant_scoped(select(Deal), Deal, user))).all())
+    deals_by_lead: dict[UUID, list[Deal]] = {}
+    for deal in deals:
+        if deal.lead_id:
+            deals_by_lead.setdefault(deal.lead_id, []).append(deal)
+    by_source: dict[str, dict[str, Any]] = {}
+    by_campaign: dict[str, dict[str, Any]] = {}
+    for lead in leads:
+        converted = bool(lead.converted_deal_id) or lead.status in {"converted", "won"}
+        linked = deals_by_lead.get(lead.id, [])
+        won = [deal for deal in linked if deal.won_at is not None]
+        won_amount = sum((deal.amount or Decimal("0") for deal in won), Decimal("0"))
+        key = lead.source or "unknown"
+        row = by_source.setdefault(
+            key,
+            {"source": key, "leads": 0, "converted": 0, "won_deals": 0, "won_amount": Decimal("0")},
+        )
+        row["leads"] += 1
+        row["converted"] += 1 if converted else 0
+        row["won_deals"] += len(won)
+        row["won_amount"] += won_amount
+        campaign = lead.utm_campaign or "(not set)"
+        crow = by_campaign.setdefault(
+            campaign,
+            {
+                "campaign": campaign,
+                "source": key,
+                "leads": 0,
+                "converted": 0,
+                "won_deals": 0,
+                "won_amount": Decimal("0"),
+            },
+        )
+        crow["leads"] += 1
+        crow["converted"] += 1 if converted else 0
+        crow["won_deals"] += len(won)
+        crow["won_amount"] += won_amount
+    for row in by_source.values():
+        row["conversion_rate"] = round(row["converted"] / row["leads"] * 100, 2) if row["leads"] else 0.0
+    for row in by_campaign.values():
+        row["conversion_rate"] = round(row["converted"] / row["leads"] * 100, 2) if row["leads"] else 0.0
+    total_won = sum((row["won_amount"] for row in by_source.values()), Decimal("0"))
+    return {
+        "by_source": sorted(by_source.values(), key=lambda row: (-row["leads"], row["source"])),
+        "by_campaign": sorted(by_campaign.values(), key=lambda row: (-row["leads"], row["campaign"])),
+        "total_leads": len(leads),
+        "total_won_amount": total_won,
+    }
+
+
+async def funnel_report(db: AsyncSession, user: User) -> dict[str, Any]:
+    leads = list((await db.scalars(tenant_scoped(select(Lead), Lead, user))).all())
+    deals = list((await db.scalars(tenant_scoped(select(Deal), Deal, user))).all())
+    activities = list((await db.scalars(tenant_scoped(select(Activity), Activity, user))).all())
+    leads_total = len(leads)
+    contacted = sum(1 for lead in leads if lead.status not in {"new"})
+    qualified = sum(1 for lead in leads if lead.status in {"qualified", "proposal", "negotiation", "won", "converted"})
+    converted = sum(1 for lead in leads if lead.converted_deal_id or lead.status in {"converted", "won"})
+    leads_lost = sum(1 for lead in leads if lead.status == "lost")
+    deals_total = len(deals)
+    deals_won = sum(1 for deal in deals if deal.won_at is not None)
+    deals_lost = sum(1 for deal in deals if deal.lost_at is not None)
+    deals_open = deals_total - deals_won - deals_lost
+    cycles: list[float] = []
+    lead_map = {lead.id: lead for lead in leads}
+    for deal in deals:
+        if deal.won_at is None:
+            continue
+        start = None
+        if deal.lead_id and deal.lead_id in lead_map:
+            start = lead_map[deal.lead_id].created_at
+        start = start or deal.created_at
+        if start is not None:
+            delta = _as_utc(deal.won_at) - _as_utc(start)
+            cycles.append(max(0.0, delta.total_seconds() / 86400))
+    reasons: dict[str, int] = {}
+    for deal in deals:
+        if deal.lost_at is not None:
+            reason = (deal.lost_reason or "unspecified").strip() or "unspecified"
+            reasons[reason] = reasons.get(reason, 0) + 1
+    for lead in leads:
+        if lead.status == "lost" and not (lead.converted_deal_id):
+            reason = (lead.lost_reason or "unspecified").strip() or "unspecified"
+            reasons[reason] = reasons.get(reason, 0) + 1
+    volume: dict[str, int] = {}
+    for activity in activities:
+        volume[activity.activity_type] = volume.get(activity.activity_type, 0) + 1
+    return {
+        "leads_total": leads_total,
+        "leads_contacted": contacted,
+        "leads_qualified": qualified,
+        "leads_converted": converted,
+        "leads_lost": leads_lost,
+        "deals_total": deals_total,
+        "deals_open": deals_open,
+        "deals_won": deals_won,
+        "deals_lost": deals_lost,
+        "lead_to_deal_rate": round(converted / leads_total * 100, 2) if leads_total else 0.0,
+        "deal_win_rate": round(deals_won / (deals_won + deals_lost) * 100, 2)
+        if (deals_won + deals_lost)
+        else 0.0,
+        "avg_sales_cycle_days": round(sum(cycles) / len(cycles), 2) if cycles else 0.0,
+        "win_loss_reasons": [
+            {"reason": reason, "count": count}
+            for reason, count in sorted(reasons.items(), key=lambda item: (-item[1], item[0]))
+        ],
+        "activity_volume": [
+            {"activity_type": key, "count": count}
+            for key, count in sorted(volume.items(), key=lambda item: (-item[1], item[0]))
+        ],
+    }
+
+
+async def quota_attainment_report(db: AsyncSession, user: User) -> dict[str, Any]:
+    quotas = list(
+        (
+            await db.scalars(
+                tenant_scoped(select(Quota), Quota, user).where(Quota.is_active.is_(True))
+            )
+        ).all()
+    )
+    deals = list(
+        (await db.scalars(tenant_scoped(select(Deal), Deal, user).where(Deal.won_at.is_not(None)))).all()
+    )
+    rows: list[dict[str, Any]] = []
+    for quota in quotas:
+        matched = []
+        for deal in deals:
+            won_date = _as_utc(deal.won_at).date() if deal.won_at else None
+            if won_date is None or won_date < quota.period_start or won_date > quota.period_end:
+                continue
+            if quota.owner_id and deal.owner_id != quota.owner_id:
+                continue
+            if quota.territory_id and deal.territory_id != quota.territory_id:
+                continue
+            matched.append(deal)
+        achieved_amount = sum((deal.amount or Decimal("0") for deal in matched), Decimal("0"))
+        achieved_count = len(matched)
+        target_amount = Decimal(quota.target_amount or 0)
+        attainment = (
+            float((achieved_amount / target_amount * Decimal(100)).quantize(Decimal("0.01")))
+            if target_amount > 0
+            else 0.0
+        )
+        rows.append(
+            {
+                "quota_id": quota.id,
+                "name": quota.name,
+                "owner_id": quota.owner_id,
+                "territory_id": quota.territory_id,
+                "period_start": quota.period_start,
+                "period_end": quota.period_end,
+                "target_amount": quota.target_amount,
+                "target_count": quota.target_count,
+                "achieved_amount": achieved_amount,
+                "achieved_count": achieved_count,
+                "attainment_pct": attainment,
+            }
+        )
+    return {"quotas": rows}
+
+
+async def commission_report(db: AsyncSession, user: User) -> dict[str, Any]:
+    rows = list((await db.scalars(tenant_scoped(select(Commission), Commission, user))).all())
+    totals = {"pending": Decimal("0"), "approved": Decimal("0"), "paid": Decimal("0"), "reversed": Decimal("0")}
+    by_owner: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        status = row.status if row.status in totals else "pending"
+        totals[status] += row.commission_amount or Decimal("0")
+        key = str(row.owner_id) if row.owner_id else "unassigned"
+        entry = by_owner.setdefault(
+            key,
+            {"owner_id": key, "count": 0, "total": Decimal("0"), "pending": Decimal("0"), "paid": Decimal("0")},
+        )
+        entry["count"] += 1
+        entry["total"] += row.commission_amount or Decimal("0")
+        if status in {"pending", "approved"}:
+            entry["pending"] += row.commission_amount or Decimal("0")
+        if status == "paid":
+            entry["paid"] += row.commission_amount or Decimal("0")
+    return {
+        "total_pending": totals["pending"],
+        "total_approved": totals["approved"],
+        "total_paid": totals["paid"],
+        "total_reversed": totals["reversed"],
+        "by_owner": list(by_owner.values()),
+    }
+
+
+async def send_tracked_email(
+    db: AsyncSession, user: User, request: EmailSendRequest
+) -> dict[str, Any]:
+    tenant_id = require_tenant(user)
+    lead = None
+    contact = None
+    if request.lead_id:
+        lead = await get_scoped(db, Lead, request.lead_id, user)
+    if request.contact_id:
+        contact = await get_scoped(db, Contact, request.contact_id, user)
+    if request.deal_id:
+        await get_scoped(db, Deal, request.deal_id, user)
+    recipient = request.to or (lead.email if lead else None) or (contact.email if contact else None)
+    if not recipient:
+        raise ValidationError("An email recipient is required")
+    tracking_id = uuid4().hex
+    engagement = await record_engagement(
+        db,
+        tenant_id,
+        channel="email",
+        direction="outbound",
+        occurred_at=_now(),
+        lead_id=lead.id if lead else None,
+        contact_id=contact.id if contact else None,
+        deal_id=request.deal_id,
+        summary=f"Email: {request.subject}"[:250],
+        payload={
+            "tracking_id": tracking_id,
+            "to": recipient,
+            "subject": request.subject,
+            "body": request.body,
+            "link_url": request.link_url,
+        },
+        external_ref=f"email:{tracking_id}",
+        actor_id=user.id,
+        commit=False,
+    )
+    if engagement is None:
+        raise ConflictError("Email engagement already exists")
+    db.add(
+        EmailEvent(
+            tenant_id=tenant_id,
+            created_by_id=user.id,
+            tracking_id=tracking_id,
+            event_type="sent",
+            lead_id=lead.id if lead else None,
+            contact_id=contact.id if contact else None,
+            deal_id=request.deal_id,
+            url=request.link_url,
+            occurred_at=_now(),
+        )
+    )
+    await record_audit(
+        db,
+        user=user,
+        action="email.send",
+        module="crm",
+        entity="EmailEvent",
+        entity_id=engagement.id,
+        changes={"tracking_id": tracking_id, "to": recipient, "subject": request.subject},
+    )
+    await db.commit()
+    base = "/api/v1/crm/email"
+    return {
+        "tracking_id": tracking_id,
+        "pixel_url": f"{base}/track/open/{tracking_id}",
+        "click_url": f"{base}/track/click/{tracking_id}" if request.link_url else None,
+        "unsubscribe_url": f"{base}/unsubscribe/{tracking_id}",
+        "engagement_id": engagement.id,
+    }
+
+
+async def record_email_event(
+    db: AsyncSession,
+    tracking_id: str,
+    event_type: str,
+    *,
+    user_agent: Optional[str] = None,
+    ip_address: Optional[str] = None,
+) -> Optional[EmailEvent]:
+    sent = await db.scalar(
+        select(EmailEvent)
+        .where(EmailEvent.tracking_id == tracking_id, EmailEvent.event_type == "sent")
+        .order_by(EmailEvent.created_at.asc())
+        .limit(1)
+    )
+    if sent is None:
+        return None
+    event = EmailEvent(
+        tenant_id=sent.tenant_id,
+        tracking_id=tracking_id,
+        event_type=event_type,
+        lead_id=sent.lead_id,
+        contact_id=sent.contact_id,
+        deal_id=sent.deal_id,
+        url=sent.url if event_type == "clicked" else None,
+        user_agent=(user_agent or "")[:255] or None,
+        ip_address=(ip_address or "")[:60] or None,
+        occurred_at=_now(),
+    )
+    db.add(event)
+    await db.flush()
+    if event_type == "unsubscribed":
+        subject_type = "lead" if sent.lead_id else "contact"
+        subject_id = sent.lead_id or sent.contact_id
+        if subject_id:
+            await capture_consent(
+                db,
+                sent.tenant_id,
+                subject_type=subject_type,
+                subject_id=subject_id,
+                channel="email",
+                status="revoked",
+                source="email.unsubscribe",
+            )
+    elif event_type == "clicked" and sent.lead_id:
+        await record_engagement(
+            db,
+            sent.tenant_id,
+            channel="email",
+            direction="inbound",
+            occurred_at=_now(),
+            lead_id=sent.lead_id,
+            contact_id=sent.contact_id,
+            deal_id=sent.deal_id,
+            summary="Email link clicked",
+            payload={"tracking_id": tracking_id, "event_id": str(event.id)},
+            external_ref=f"email_event:{event.id}",
+            commit=False,
+        )
+    await db.commit()
+    await db.refresh(event)
+    return event
+
+
+def _journey_conditions_match(conditions: dict[str, Any], context: dict[str, Any]) -> bool:
+    for key, expected in (conditions or {}).items():
+        if key == "min_value":
+            try:
+                if Decimal(str(context.get("amount") or 0)) < Decimal(str(expected)):
+                    return False
+            except Exception:
+                continue
+        elif key == "max_value":
+            try:
+                if Decimal(str(context.get("amount") or 0)) > Decimal(str(expected)):
+                    return False
+            except Exception:
+                continue
+        else:
+            actual = context.get(key)
+            if actual is None or str(actual).strip().lower() != str(expected).strip().lower():
+                return False
+    return True
+
+
+async def enroll_journeys(
+    db: AsyncSession,
+    tenant_id: UUID,
+    trigger_event: str,
+    *,
+    lead: Optional[Lead] = None,
+    contact: Optional[Contact] = None,
+    deal: Optional[Deal] = None,
+) -> list[JourneyEnrollment]:
+    journeys = list(
+        (
+            await db.scalars(
+                select(Journey).where(
+                    Journey.tenant_id == tenant_id,
+                    Journey.trigger_event == trigger_event,
+                    Journey.status == "active",
+                    Journey.is_active.is_(True),
+                )
+            )
+        ).all()
+    )
+    if not journeys:
+        return []
+    context: dict[str, Any] = {}
+    if lead is not None:
+        context.update(lead_context(lead))
+        context["status"] = lead.status
+    if deal is not None:
+        context["amount"] = str(deal.amount or 0)
+        context["stage"] = deal.stage
+    if contact is not None:
+        context["title"] = contact.title
+    enrollments: list[JourneyEnrollment] = []
+    for journey in journeys:
+        if not _journey_conditions_match(journey.conditions or {}, context):
+            continue
+        if lead is not None:
+            existing = await db.scalar(
+                select(JourneyEnrollment).where(
+                    JourneyEnrollment.tenant_id == tenant_id,
+                    JourneyEnrollment.journey_id == journey.id,
+                    JourneyEnrollment.lead_id == lead.id,
+                )
+            )
+            if existing is not None and not journey.reentry:
+                continue
+        else:
+            existing = None
+        now = _now()
+        enrollment = JourneyEnrollment(
+            tenant_id=tenant_id,
+            journey_id=journey.id,
+            lead_id=lead.id if lead else None,
+            contact_id=contact.id if contact else None,
+            deal_id=deal.id if deal else None,
+            status="active",
+            current_step=0,
+            enrolled_at=now,
+            next_run_at=now,
+        )
+        db.add(enrollment)
+        await db.flush()
+        enrollments.append(enrollment)
+    await db.flush()
+    return enrollments
+
+
+async def _execute_journey_steps(
+    db: AsyncSession,
+    journey: Journey,
+    enrollment: JourneyEnrollment,
+    *,
+    lead: Optional[Lead],
+    contact: Optional[Contact],
+    deal: Optional[Deal],
+) -> None:
+    steps = journey.steps or []
+    now = _now()
+    for index, raw in enumerate(steps):
+        if index < enrollment.current_step:
+            continue
+        if not isinstance(raw, dict):
+            continue
+        action = str(raw.get("action") or "create_activity")
+        if action not in {"create_activity", "send_email"}:
+            continue
+        activity_type = str(raw.get("activity_type") or ("email" if action == "send_email" else "task"))
+        if deal is not None:
+            related_entity = "deal"
+            related_id = deal.id
+        elif contact is not None:
+            related_entity = "contact"
+            related_id = contact.id
+        elif lead is not None:
+            related_entity = "lead"
+            related_id = lead.id
+        else:
+            related_entity = None
+            related_id = None
+        due_in_days = raw.get("due_in_days")
+        due_at = None
+        if due_in_days is not None:
+            try:
+                due_at = now + timedelta(days=int(due_in_days))
+            except (TypeError, ValueError):
+                due_at = None
+        subject = str(raw.get("subject") or raw.get("name") or journey.name)[:255]
+        owner_id = (
+            (lead.owner_id if lead else None)
+            or (deal.owner_id if deal else None)
+            or (contact.owner_id if contact else None)
+        )
+        db.add(
+            Activity(
+                tenant_id=enrollment.tenant_id,
+                subject=subject,
+                activity_type=activity_type,
+                notes=str(raw.get("notes") or f"Journey: {journey.name}"),
+                related_entity=related_entity,
+                related_id=related_id,
+                due_at=due_at,
+                status="planned",
+                owner_id=owner_id,
+            )
+        )
+        enrollment.current_step = index + 1
+    enrollment.status = "completed"
+    enrollment.completed_at = now
+    enrollment.next_run_at = None
+    await db.flush()
+
+
+async def process_journeys(db: AsyncSession, user: User) -> int:
+    enrollments = list(
+        (
+            await db.scalars(
+                tenant_scoped(select(JourneyEnrollment), JourneyEnrollment, user).where(
+                    JourneyEnrollment.status == "active"
+                )
+            )
+        ).all()
+    )
+    processed = 0
+    for enrollment in enrollments:
+        journey = await db.scalar(select(Journey).where(Journey.id == enrollment.journey_id))
+        if journey is None:
+            continue
+        lead = (
+            await db.scalar(select(Lead).where(Lead.id == enrollment.lead_id))
+            if enrollment.lead_id
+            else None
+        )
+        contact = (
+            await db.scalar(select(Contact).where(Contact.id == enrollment.contact_id))
+            if enrollment.contact_id
+            else None
+        )
+        deal = (
+            await db.scalar(select(Deal).where(Deal.id == enrollment.deal_id))
+            if enrollment.deal_id
+            else None
+        )
+        await _execute_journey_steps(db, journey, enrollment, lead=lead, contact=contact, deal=deal)
+        processed += 1
+    await db.commit()
+    return processed

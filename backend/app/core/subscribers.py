@@ -438,3 +438,58 @@ async def project_leave_approved(payload: dict[str, Any]) -> None:
                 )
                 workload.overallocated = False
         await db.commit()
+
+
+@subscribe("deal.won")
+async def crm_deal_won_handoff(payload: dict[str, Any]) -> None:
+    from app.modules.crm.service import process_deal_handoff
+
+    deal_id = _uuid(payload.get("deal_id")) or _uuid(payload.get("entity_id"))
+    tenant_id = _uuid(payload.get("tenant_id"))
+    if deal_id is None or tenant_id is None:
+        return
+    async with AsyncSessionLocal() as db:
+        try:
+            handoff = await process_deal_handoff(db, tenant_id, deal_id)
+            # The handoff may still raise if numbering is not configured; the
+            # deal remains won and handoff can be retried.
+            if handoff is not None:
+                await db.commit()
+        except Exception as exc:
+            await db.rollback()
+            logger.warning("event.crm_handoff_failed deal=%s error=%s", deal_id, exc)
+
+
+@subscribe("engagement.received")
+async def crm_engagement_journeys(payload: dict[str, Any]) -> None:
+    from app.modules.crm.models import Contact, Lead
+    from app.modules.crm.service import enroll_journeys
+
+    tenant_id = _uuid(payload.get("tenant_id"))
+    lead_id = _uuid(payload.get("lead_id"))
+    contact_id = _uuid(payload.get("contact_id"))
+    if tenant_id is None or (lead_id is None and contact_id is None):
+        return
+    async with AsyncSessionLocal() as db:
+        lead = (
+            await db.scalar(select(Lead).where(Lead.id == lead_id, Lead.tenant_id == tenant_id))
+            if lead_id
+            else None
+        )
+        contact = (
+            await db.scalar(
+                select(Contact).where(Contact.id == contact_id, Contact.tenant_id == tenant_id)
+            )
+            if contact_id and lead is None
+            else None
+        )
+        if lead is None and contact is None:
+            return
+        try:
+            await enroll_journeys(
+                db, tenant_id, "engagement.received", lead=lead, contact=contact
+            )
+            await db.commit()
+        except Exception as exc:
+            await db.rollback()
+            logger.warning("event.crm_journey_failed error=%s", exc)

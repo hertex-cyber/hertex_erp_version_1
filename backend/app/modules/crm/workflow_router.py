@@ -1,6 +1,7 @@
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query
+from fastapi.responses import JSONResponse, RedirectResponse, Response
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -14,20 +15,37 @@ from app.modules.crm.models import (
     CallAssessment,
     CallTranscript,
     ConsentRecord,
+    Contact,
+    Deal,
     Lead,
     OutboxEvent,
     Stage,
 )
 from app.modules.crm.schemas import (
+    ActivityActionRequest,
+    ActivityRead,
+    ActivityWorkQueue,
     AssessmentApproveRequest,
+    AttributionReport,
     CallAssessmentRead,
+    CommissionApproveRequest,
+    CommissionRead,
+    CommissionReport,
     ConsentCaptureRequest,
     ConsentRead,
     ConsentStateRead,
+    ContactMergeRequest,
+    ContactRead,
+    DealHandoffRead,
+    DealHandoffRequest,
     DealRead,
+    DealReopenRequest,
     DealStageRequest,
+    EmailSendRequest,
+    EmailSendResponse,
     EngagementCreate,
     EngagementRead,
+    FunnelReport,
     InboxAssignmentRead,
     InboxAssignRequest,
     InboxReplyRequest,
@@ -37,6 +55,7 @@ from app.modules.crm.schemas import (
     LeadRead,
     OutboxEventRead,
     PipelineReport,
+    QuotaAttainmentReport,
     ScoreExplanation,
     ScoreFactRead,
     SocialPostCreate,
@@ -48,23 +67,40 @@ from app.modules.crm.schemas import (
 )
 from app.modules.crm.scoring import rescore_lead
 from app.modules.crm.service import (
+    activity_work_queue,
     approve_assessment,
     approve_social_post,
     assess_call,
     assign_inbox_conversation,
+    attribution_report,
+    cancel_activity,
     capture_consent,
+    commission_report,
+    complete_activity,
     convert_lead,
     create_engagement,
     create_social_post,
     current_consent,
     dispatch_outbox,
+    funnel_report,
+    get_deal_handoff,
     get_scoped,
+    handoff_deal,
     lead_score_explanation,
+    merge_contacts,
     merge_leads,
     pipeline_report,
+    process_deal_handoff,
+    process_journeys,
     publish_social_post,
+    quota_attainment_report,
+    record_email_event,
+    remind_activity,
+    reopen_deal,
     require_tenant,
+    send_tracked_email,
     transition_deal,
+    update_commission_status,
 )
 from app.modules.identity.models import User
 from app.modules.integrations.service import send_message
@@ -413,3 +449,220 @@ async def list_outbox(
     total = int((await db.scalar(select(func.count()).select_from(stmt.subquery()))) or 0)
     rows = list((await db.scalars(stmt.order_by(OutboxEvent.created_at.desc()).offset((page - 1) * size).limit(size))).all())
     return {"items": rows, "total": total, "page": page, "size": size, "pages": max(1, (total + size - 1) // size)}
+
+
+@router.post("/deals/{item_id}/reopen", response_model=DealRead, tags=["CRM · Deals"])
+async def reopen(
+    item_id: str,
+    payload: DealReopenRequest,
+    user: User = Depends(require_permissions("crm.deal.reopen")),
+    db: AsyncSession = Depends(get_db),
+):
+    return await reopen_deal(db, user, UUID(item_id), payload)
+
+
+@router.post("/deals/{item_id}/handoff", response_model=DealHandoffRead, tags=["CRM · Deals"])
+async def handoff(
+    item_id: str,
+    payload: DealHandoffRequest,
+    user: User = Depends(require_permissions("crm.deal.handoff")),
+    db: AsyncSession = Depends(get_db),
+):
+    return await handoff_deal(db, user, UUID(item_id), payload)
+
+
+@router.post(
+    "/deals/{item_id}/handoff/retry", response_model=DealHandoffRead, tags=["CRM · Deals"]
+)
+async def retry_handoff(
+    item_id: str,
+    user: User = Depends(require_permissions("crm.deal.handoff")),
+    db: AsyncSession = Depends(get_db),
+):
+    deal = await get_scoped(db, Deal, UUID(item_id), user)
+    await process_deal_handoff(db, require_tenant(user), deal.id, actor_id=user.id)
+    await db.commit()
+    return await get_deal_handoff(db, user, deal.id)
+
+
+@router.get("/deals/{item_id}/handoff", response_model=DealHandoffRead, tags=["CRM · Deals"])
+async def handoff_state(
+    item_id: str,
+    user: User = Depends(require_permissions("crm.deal.read")),
+    db: AsyncSession = Depends(get_db),
+):
+    return await get_deal_handoff(db, user, UUID(item_id))
+
+
+@router.get("/activities/work-queue", response_model=ActivityWorkQueue, tags=["CRM · Activities"])
+async def work_queue(
+    user: User = Depends(require_permissions("crm.activity.read")),
+    db: AsyncSession = Depends(get_db),
+):
+    return await activity_work_queue(db, user)
+
+
+@router.post("/activities/{item_id}/complete", response_model=ActivityRead, tags=["CRM · Activities"])
+async def complete_activity_endpoint(
+    item_id: str,
+    payload: ActivityActionRequest,
+    user: User = Depends(require_permissions("crm.activity.complete")),
+    db: AsyncSession = Depends(get_db),
+):
+    return await complete_activity(db, user, UUID(item_id), payload)
+
+
+@router.post("/activities/{item_id}/cancel", response_model=ActivityRead, tags=["CRM · Activities"])
+async def cancel_activity_endpoint(
+    item_id: str,
+    payload: ActivityActionRequest,
+    user: User = Depends(require_permissions("crm.activity.cancel")),
+    db: AsyncSession = Depends(get_db),
+):
+    return await cancel_activity(db, user, UUID(item_id), payload)
+
+
+@router.post("/activities/{item_id}/remind", response_model=ActivityRead, tags=["CRM · Activities"])
+async def remind_activity_endpoint(
+    item_id: str,
+    user: User = Depends(require_permissions("crm.activity.remind")),
+    db: AsyncSession = Depends(get_db),
+):
+    return await remind_activity(db, user, UUID(item_id))
+
+
+@router.get("/contacts/duplicates", response_model=Page[ContactRead], tags=["CRM · Contacts"])
+async def duplicate_contacts(
+    page: int = Query(1, ge=1),
+    size: int = Query(50, ge=1, le=200),
+    user: User = Depends(require_permissions("crm.contact.read")),
+    db: AsyncSession = Depends(get_db),
+):
+    stmt = tenant_scoped(select(Contact), Contact, user).where(
+        Contact.dedupe_key.is_not(None),
+        Contact.is_active.is_(True),
+    )
+    keys = (
+        select(Contact.dedupe_key)
+        .where(
+            Contact.tenant_id == require_tenant(user),
+            Contact.dedupe_key.is_not(None),
+        )
+        .group_by(Contact.dedupe_key)
+        .having(func.count(Contact.id) > 1)
+    )
+    stmt = stmt.where(Contact.dedupe_key.in_(keys))
+    total = int((await db.scalar(select(func.count()).select_from(stmt.subquery()))) or 0)
+    rows = list(
+        (
+            await db.scalars(
+                stmt.order_by(Contact.created_at.desc()).offset((page - 1) * size).limit(size)
+            )
+        ).all()
+    )
+    return {
+        "items": rows,
+        "total": total,
+        "page": page,
+        "size": size,
+        "pages": max(1, (total + size - 1) // size),
+    }
+
+
+@router.post("/contacts/{item_id}/merge", response_model=ContactRead, tags=["CRM · Contacts"])
+async def merge_contact_endpoint(
+    item_id: str,
+    payload: ContactMergeRequest,
+    user: User = Depends(require_permissions("crm.contact.merge")),
+    db: AsyncSession = Depends(get_db),
+):
+    return await merge_contacts(db, user, UUID(item_id), payload.duplicate_id)
+
+
+@router.post(
+    "/commissions/{item_id}/status", response_model=CommissionRead, tags=["CRM · Commissions"]
+)
+async def commission_status(
+    item_id: str,
+    payload: CommissionApproveRequest,
+    user: User = Depends(require_permissions("crm.commission.approve")),
+    db: AsyncSession = Depends(get_db),
+):
+    return await update_commission_status(db, user, UUID(item_id), payload)
+
+
+@router.get("/reports/funnel", response_model=FunnelReport, tags=["CRM · Reports"])
+async def funnel(
+    user: User = Depends(require_permissions("crm.report.read")),
+    db: AsyncSession = Depends(get_db),
+):
+    return await funnel_report(db, user)
+
+
+@router.get("/reports/attribution", response_model=AttributionReport, tags=["CRM · Reports"])
+async def attribution(
+    user: User = Depends(require_permissions("crm.report.read")),
+    db: AsyncSession = Depends(get_db),
+):
+    return await attribution_report(db, user)
+
+
+@router.get("/reports/quotas", response_model=QuotaAttainmentReport, tags=["CRM · Reports"])
+async def quotas_report(
+    user: User = Depends(require_permissions("crm.report.read")),
+    db: AsyncSession = Depends(get_db),
+):
+    return await quota_attainment_report(db, user)
+
+
+@router.get("/reports/commissions", response_model=CommissionReport, tags=["CRM · Reports"])
+async def commissions_report(
+    user: User = Depends(require_permissions("crm.report.read")),
+    db: AsyncSession = Depends(get_db),
+):
+    return await commission_report(db, user)
+
+
+@router.post(
+    "/engagements/email", response_model=EmailSendResponse, status_code=201, tags=["CRM · Email"]
+)
+async def send_email_endpoint(
+    payload: EmailSendRequest,
+    user: User = Depends(require_permissions("crm.email.send")),
+    db: AsyncSession = Depends(get_db),
+):
+    return await send_tracked_email(db, user, payload)
+
+
+_PIXEL = bytes.fromhex(
+    "47494638396101000100800000ffffff00000021f90401000000002c00000000010001000002024401003b"
+)
+
+
+@router.get("/email/track/open/{tracking_id}", tags=["CRM · Email"])
+async def track_open(tracking_id: str, db: AsyncSession = Depends(get_db)):
+    await record_email_event(db, tracking_id, "opened")
+    return Response(content=_PIXEL, media_type="image/gif")
+
+
+@router.get("/email/track/click/{tracking_id}", tags=["CRM · Email"])
+async def track_click(tracking_id: str, db: AsyncSession = Depends(get_db)):
+    event = await record_email_event(db, tracking_id, "clicked")
+    target = event.url if event is not None and event.url else "/"
+    return RedirectResponse(target, status_code=302)
+
+
+@router.get("/email/unsubscribe/{tracking_id}", tags=["CRM · Email"])
+async def track_unsubscribe(tracking_id: str, db: AsyncSession = Depends(get_db)):
+    event = await record_email_event(db, tracking_id, "unsubscribed")
+    if event is None:
+        return JSONResponse({"status": "not_found"}, status_code=404)
+    return JSONResponse({"status": "unsubscribed"})
+
+
+@router.post("/journeys/process", tags=["CRM · Journeys"])
+async def process_journeys_endpoint(
+    user: User = Depends(require_permissions("crm.journey.run")),
+    db: AsyncSession = Depends(get_db),
+):
+    return {"processed": await process_journeys(db, user)}
