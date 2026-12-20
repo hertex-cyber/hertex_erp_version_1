@@ -363,6 +363,16 @@ async def intake_lead(
         db.add(lead)
         await db.flush()
         await assign_territory(db, tenant_id, lead, lead_context(lead))
+        from app.modules.crm.assignment import assign_lead
+
+        await assign_lead(
+            db,
+            tenant_id,
+            lead,
+            actor_id=actor_id,
+            respect_existing=True,
+            commit=False,
+        )
         await rescore_lead(db, lead, source_event_id=f"lead:{lead.id}:intake:created", commit=False)
         await enroll_journeys(db, tenant_id, "lead.created", lead=lead)
     else:

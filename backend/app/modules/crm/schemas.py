@@ -191,6 +191,10 @@ class LeadRead(ORMModel):
     consent_captured_at: Optional[datetime] = None
     consent_source: Optional[str] = None
     next_follow_up: Optional[date] = None
+    routing_pool_id: Optional[UUID] = None
+    assignment_sla_due_at: Optional[datetime] = None
+    first_response_due_at: Optional[datetime] = None
+    first_responded_at: Optional[datetime] = None
     is_active: bool
     created_at: datetime
 
@@ -1124,3 +1128,155 @@ class LeadImportCommitResponse(ORMModel):
     batch_id: UUID
     status: str
     committed_count: int
+
+
+class RoutingPoolBase(ORMModel):
+    name: str = Field(min_length=1, max_length=160)
+    code: str = Field(min_length=1, max_length=80)
+    description: Optional[str] = None
+    strategy: str = Field(default="round_robin", pattern="^(round_robin|least_loaded|manual)$")
+    territory_id: Optional[UUID] = None
+    criteria: dict[str, Any] = Field(default_factory=dict)
+    priority: int = 0
+    sla_minutes: int = Field(default=60, ge=1, le=10080)
+    first_response_minutes: int = Field(default=30, ge=1, le=10080)
+    unassigned_escalation_minutes: int = Field(default=30, ge=1, le=10080)
+    fallback_user_id: Optional[UUID] = None
+
+
+class RoutingPoolCreate(RoutingPoolBase):
+    pass
+
+
+class RoutingPoolUpdate(ORMModel):
+    name: Optional[str] = Field(default=None, min_length=1, max_length=160)
+    description: Optional[str] = None
+    strategy: Optional[str] = Field(default=None, pattern="^(round_robin|least_loaded|manual)$")
+    territory_id: Optional[UUID] = None
+    criteria: Optional[dict[str, Any]] = None
+    priority: Optional[int] = None
+    sla_minutes: Optional[int] = Field(default=None, ge=1, le=10080)
+    first_response_minutes: Optional[int] = Field(default=None, ge=1, le=10080)
+    unassigned_escalation_minutes: Optional[int] = Field(default=None, ge=1, le=10080)
+    fallback_user_id: Optional[UUID] = None
+    is_active: Optional[bool] = None
+
+
+class RoutingPoolRead(RoutingPoolBase):
+    id: UUID
+    cursor: int
+    is_active: bool
+    created_at: datetime
+
+
+class RoutingPoolMemberCreate(ORMModel):
+    user_id: UUID
+    is_available: bool = True
+    capacity: int = Field(default=20, ge=1, le=10000)
+    weight: int = Field(default=1, ge=1, le=100)
+    skills: list[str] = Field(default_factory=list)
+
+
+class RoutingPoolMemberUpdate(ORMModel):
+    is_available: Optional[bool] = None
+    capacity: Optional[int] = Field(default=None, ge=1, le=10000)
+    weight: Optional[int] = Field(default=None, ge=1, le=100)
+    skills: Optional[list[str]] = None
+    is_active: Optional[bool] = None
+
+
+class RoutingPoolMemberRead(ORMModel):
+    id: UUID
+    pool_id: UUID
+    user_id: UUID
+    is_available: bool
+    capacity: int
+    weight: int
+    skills: list[str] = Field(default_factory=list)
+    last_assigned_at: Optional[datetime] = None
+    is_active: bool
+
+
+class LeadAssignmentRequest(ORMModel):
+    owner_id: UUID
+    pool_id: Optional[UUID] = None
+    reason: Optional[str] = None
+
+
+class LeadAssignmentHistoryRead(ORMModel):
+    id: UUID
+    lead_id: UUID
+    pool_id: Optional[UUID] = None
+    from_owner_id: Optional[UUID] = None
+    to_owner_id: Optional[UUID] = None
+    assigned_by_id: Optional[UUID] = None
+    action: str
+    strategy: Optional[str] = None
+    reason: Optional[str] = None
+    created_at: datetime
+
+
+class LeadAssignmentResult(ORMModel):
+    lead_id: UUID
+    owner_id: Optional[UUID] = None
+    routing_pool_id: Optional[UUID] = None
+    assignment_sla_due_at: Optional[datetime] = None
+    first_response_due_at: Optional[datetime] = None
+    action: str
+
+
+class RoutingSimulationRequest(ORMModel):
+    lead_id: Optional[UUID] = None
+    pool_id: Optional[UUID] = None
+    source: Optional[str] = None
+    utm_source: Optional[str] = None
+    utm_medium: Optional[str] = None
+    utm_campaign: Optional[str] = None
+    company_name: Optional[str] = None
+    estimated_value: Decimal = Decimal("0")
+
+
+class RoutingSimulationResponse(ORMModel):
+    pool_id: Optional[UUID] = None
+    pool_name: Optional[str] = None
+    strategy: Optional[str] = None
+    member_id: Optional[UUID] = None
+    eligible_member_ids: list[UUID] = Field(default_factory=list)
+    reason: str
+
+
+class UnassignedLeadRead(ORMModel):
+    id: UUID
+    name: str
+    source: str
+    status: str
+    routing_pool_id: Optional[UUID] = None
+    assignment_sla_due_at: Optional[datetime] = None
+    created_at: datetime
+
+
+class WorkloadMemberRead(ORMModel):
+    user_id: UUID
+    pool_ids: list[UUID] = Field(default_factory=list)
+    open_leads: int
+    capacity: int
+    is_available: bool
+    last_assigned_at: Optional[datetime] = None
+
+
+class RoutingWorkloadResponse(ORMModel):
+    members: list[WorkloadMemberRead]
+    unassigned_count: int
+    unassigned_overdue_count: int
+    first_response_overdue_count: int
+
+
+class SLAProcessResponse(ORMModel):
+    first_response_escalated: int
+    unassigned_escalated: int
+
+
+class FirstResponseResult(ORMModel):
+    lead_id: UUID
+    first_responded_at: datetime
+    first_response_due_at: Optional[datetime] = None

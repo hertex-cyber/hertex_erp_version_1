@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.core.crud import build_crud_router
+from app.modules.crm.assignment_router import router as assignment_router
 from app.modules.crm.intake_router import router as intake_router
 from app.modules.crm.models import (
     Activity,
@@ -102,6 +103,7 @@ from app.modules.identity.models import User
 router = APIRouter(prefix="/crm")
 router.include_router(workflow_router)
 router.include_router(intake_router)
+router.include_router(assignment_router)
 
 
 def _include(*args, **kwargs):

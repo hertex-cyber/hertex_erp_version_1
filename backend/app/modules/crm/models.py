@@ -15,6 +15,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     text,
+    true,
 )
 from sqlalchemy.dialects.postgresql import UUID as PGUUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -341,6 +342,18 @@ class Lead(TenantBaseModel):
     lost_reason: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     next_follow_up: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    routing_pool_id: Mapped[Optional[UUID]] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("crm_routing_pools.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    assignment_sla_due_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True, index=True
+    )
+    first_response_due_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True, index=True
+    )
+    first_responded_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
 
 
 class Deal(TenantBaseModel):
@@ -746,3 +759,79 @@ class LeadImportBatch(TenantBaseModel):
     preview: Mapped[list[Any]] = mapped_column(JSON, default=list, nullable=False)
     errors: Mapped[list[Any]] = mapped_column(JSON, default=list, nullable=False)
     committed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class RoutingPool(TenantBaseModel):
+    __tablename__ = "crm_routing_pools"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "code", name="uq_crm_routing_pools_tenant_code"),
+    )
+
+    name: Mapped[str] = mapped_column(String(160), nullable=False)
+    code: Mapped[str] = mapped_column(String(80), nullable=False, index=True)
+    description: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    strategy: Mapped[str] = mapped_column(String(30), default="round_robin", nullable=False)
+    territory_id: Mapped[Optional[UUID]] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("crm_territories.id", ondelete="SET NULL"), nullable=True
+    )
+    criteria: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+    priority: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    sla_minutes: Mapped[int] = mapped_column(Integer, default=60, nullable=False)
+    first_response_minutes: Mapped[int] = mapped_column(Integer, default=30, nullable=False)
+    unassigned_escalation_minutes: Mapped[int] = mapped_column(
+        Integer, default=30, nullable=False
+    )
+    fallback_user_id: Mapped[Optional[UUID]] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    cursor: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+
+
+class RoutingPoolMember(TenantBaseModel):
+    __tablename__ = "crm_routing_pool_members"
+    __table_args__ = (
+        UniqueConstraint(
+            "tenant_id", "pool_id", "user_id", name="uq_crm_routing_members_tenant_pool_user"
+        ),
+    )
+
+    pool_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("crm_routing_pools.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    user_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    is_available: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true(), nullable=False)
+    capacity: Mapped[int] = mapped_column(Integer, default=20, nullable=False)
+    weight: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    skills: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
+    last_assigned_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True, index=True
+    )
+
+
+class LeadAssignmentHistory(TenantBaseModel):
+    __tablename__ = "crm_lead_assignment_history"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "event_key", name="uq_crm_assignment_history_tenant_event"),
+    )
+
+    lead_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("crm_leads.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    pool_id: Mapped[Optional[UUID]] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("crm_routing_pools.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    from_owner_id: Mapped[Optional[UUID]] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    to_owner_id: Mapped[Optional[UUID]] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    assigned_by_id: Mapped[Optional[UUID]] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    action: Mapped[str] = mapped_column(String(40), nullable=False, index=True)
+    strategy: Mapped[Optional[str]] = mapped_column(String(30), nullable=True)
+    reason: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    event_key: Mapped[Optional[str]] = mapped_column(String(255), nullable=True, index=True)
