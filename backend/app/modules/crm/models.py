@@ -643,3 +643,106 @@ class InboxAssignment(TenantBaseModel):
     status: Mapped[str] = mapped_column(String(30), default="open", nullable=False, index=True)
     sla_due_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     closed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class IntakeForm(TenantBaseModel):
+    __tablename__ = "crm_intake_forms"
+    __table_args__ = (
+        UniqueConstraint("token", name="uq_crm_intake_forms_token"),
+    )
+
+    name: Mapped[str] = mapped_column(String(160), nullable=False, index=True)
+    token: Mapped[str] = mapped_column(String(120), nullable=False, index=True)
+    source: Mapped[str] = mapped_column(String(60), default="website", nullable=False)
+    default_owner_id: Mapped[Optional[UUID]] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    default_territory_id: Mapped[Optional[UUID]] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("crm_territories.id", ondelete="SET NULL"), nullable=True
+    )
+    settings: Mapped[dict[str, Any]] = mapped_column(
+        JSON, default=dict, server_default=text("'{}'"), nullable=False
+    )
+
+
+class LeadIntakeEvent(TenantBaseModel):
+    __tablename__ = "crm_lead_intake_events"
+    __table_args__ = (
+        UniqueConstraint(
+            "tenant_id",
+            "provider",
+            "idempotency_key",
+            name="uq_crm_intake_events_tenant_provider_key",
+        ),
+    )
+
+    request_version: Mapped[str] = mapped_column(String(20), default="1.0", nullable=False)
+    provider: Mapped[str] = mapped_column(String(40), nullable=False, index=True)
+    source: Mapped[str] = mapped_column(String(60), nullable=False, index=True)
+    channel: Mapped[Optional[str]] = mapped_column(String(40), nullable=True, index=True)
+    external_event_id: Mapped[Optional[str]] = mapped_column(String(160), nullable=True, index=True)
+    idempotency_key: Mapped[str] = mapped_column(String(160), nullable=False, index=True)
+    status: Mapped[str] = mapped_column(String(30), default="received", nullable=False, index=True)
+    lead_id: Mapped[Optional[UUID]] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("crm_leads.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    matched_by: Mapped[Optional[str]] = mapped_column(String(40), nullable=True)
+    payload: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+    normalized: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+    error: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    correlation_id: Mapped[Optional[str]] = mapped_column(String(120), nullable=True, index=True)
+    occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
+
+
+class LeadTouchpoint(TenantBaseModel):
+    __tablename__ = "crm_lead_touchpoints"
+    __table_args__ = (
+        UniqueConstraint(
+            "tenant_id", "touchpoint_key", name="uq_crm_touchpoints_tenant_key",
+        ),
+    )
+
+    lead_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("crm_leads.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    contact_id: Mapped[Optional[UUID]] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("crm_contacts.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    channel: Mapped[str] = mapped_column(String(40), nullable=False, index=True)
+    source: Mapped[str] = mapped_column(String(60), nullable=False, index=True)
+    medium: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
+    campaign: Mapped[Optional[str]] = mapped_column(String(160), nullable=True)
+    term: Mapped[Optional[str]] = mapped_column(String(160), nullable=True)
+    content: Mapped[Optional[str]] = mapped_column(String(160), nullable=True)
+    campaign_ref: Mapped[Optional[str]] = mapped_column(String(160), nullable=True, index=True)
+    adset_ref: Mapped[Optional[str]] = mapped_column(String(160), nullable=True)
+    ad_ref: Mapped[Optional[str]] = mapped_column(String(160), nullable=True)
+    creative_ref: Mapped[Optional[str]] = mapped_column(String(160), nullable=True)
+    click_id: Mapped[Optional[str]] = mapped_column(String(160), nullable=True, index=True)
+    landing_page: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
+    external_ref: Mapped[Optional[str]] = mapped_column(String(160), nullable=True, index=True)
+    touchpoint_key: Mapped[str] = mapped_column(String(160), nullable=False, index=True)
+    first_touch: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False, index=True)
+    occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
+    payload: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+
+
+class LeadImportBatch(TenantBaseModel):
+    __tablename__ = "crm_lead_import_batches"
+    __table_args__ = (
+        UniqueConstraint(
+            "tenant_id", "idempotency_key", name="uq_crm_import_batches_tenant_key"
+        ),
+    )
+
+    filename: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    status: Mapped[str] = mapped_column(String(30), default="previewed", nullable=False, index=True)
+    idempotency_key: Mapped[str] = mapped_column(String(160), nullable=False, index=True)
+    row_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    valid_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    duplicate_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    invalid_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    committed_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    preview: Mapped[list[Any]] = mapped_column(JSON, default=list, nullable=False)
+    errors: Mapped[list[Any]] = mapped_column(JSON, default=list, nullable=False)
+    committed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)

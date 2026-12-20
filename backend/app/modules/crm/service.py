@@ -361,35 +361,31 @@ async def ingest_channel_message(
     phone: str,
     contact_name: str | None,
     body: str,
-    occurred_at: datetime | None,
+    occurred_at: Optional[datetime],
     payload: dict[str, Any],
     actor_id: UUID | None = None,
 ) -> tuple[Lead, Engagement]:
-    lead, _ = await find_or_create_lead(
-        db,
-        tenant_id,
+    from app.modules.crm.intake import intake_lead
+    from app.modules.crm.schemas import LeadIntakeRequest
+
+    request = LeadIntakeRequest(
+        version="1.0",
+        provider="whatsapp",
+        source="whatsapp",
+        channel="whatsapp",
+        external_event_id=message_id,
         name=contact_name or f"WhatsApp {phone}",
         phone=phone,
-        source="whatsapp",
-        external_ref=f"whatsapp:{phone_key(phone)}",
-        whatsapp_opt_in=False,
+        occurred_at=occurred_at,
+        attributes={"message_id": message_id, "body_preview": body[:200]},
+    )
+    lead, _created, _duplicate, _matched_by, _event, _touchpoint = await intake_lead(
+        db,
+        tenant_id,
+        request,
         actor_id=actor_id,
+        commit=False,
     )
-    existing_consent = await current_consent(
-        db, tenant_id, "lead", lead.id, "whatsapp", purpose="marketing"
-    )
-    if existing_consent is None:
-        await capture_consent(
-            db,
-            tenant_id,
-            subject_type="lead",
-            subject_id=lead.id,
-            channel="whatsapp",
-            purpose="marketing",
-            status="unknown",
-            source="whatsapp.inbound_session",
-            actor_id=actor_id,
-        )
     engagement = await record_engagement(
         db,
         tenant_id,
@@ -444,35 +440,35 @@ async def ingest_meta_lead(
     payload: dict[str, Any],
     actor_id: UUID | None = None,
 ) -> tuple[Lead, bool]:
-    lead, created = await find_or_create_lead(
-        db,
-        tenant_id,
+    from app.modules.crm.intake import intake_lead
+    from app.modules.crm.schemas import LeadIntakeRequest
+
+    request = LeadIntakeRequest(
+        version="1.0",
+        provider="meta",
+        source="meta_lead_ads",
+        channel="meta",
+        external_event_id=external_ref,
+        external_lead_id=external_ref,
         name=name,
         email=email,
         phone=phone,
-        source="meta_lead_ads",
-        external_ref=external_ref,
-        whatsapp_opt_in=False,
-        utm_source=utm_source,
+        utm_source=utm_source or "meta_lead_ads",
         utm_medium=utm_medium,
         utm_campaign=utm_campaign,
+        attributes={
+            "form_id": payload.get("form_id"),
+            "ad_id": payload.get("ad_id"),
+            "campaign_id": payload.get("campaign_id"),
+        },
+    )
+    lead, created, _duplicate, _matched_by, _event, _touchpoint = await intake_lead(
+        db,
+        tenant_id,
+        request,
         actor_id=actor_id,
+        commit=False,
     )
-    existing_consent = await current_consent(
-        db, tenant_id, "lead", lead.id, "whatsapp", purpose="marketing"
-    )
-    if existing_consent is None:
-        await capture_consent(
-            db,
-            tenant_id,
-            subject_type="lead",
-            subject_id=lead.id,
-            channel="whatsapp",
-            purpose="marketing",
-            status="unknown",
-            source="meta.leadgen",
-            actor_id=actor_id,
-        )
     await record_engagement(
         db,
         tenant_id,

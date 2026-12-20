@@ -969,3 +969,158 @@ class ActivityWorkQueue(ORMModel):
     overdue_count: int = 0
     due_today_count: int = 0
     items: list[ActivityRead] = Field(default_factory=list)
+
+
+class LeadIntakeRequest(ORMModel):
+    version: str = "1.0"
+    provider: str = "manual"
+    source: Optional[str] = None
+    channel: Optional[str] = None
+    external_event_id: Optional[str] = None
+    external_lead_id: Optional[str] = None
+    name: Optional[str] = None
+    email: Optional[str] = None
+    phone: Optional[str] = None
+    company_name: Optional[str] = None
+    estimated_value: Decimal = Decimal("0")
+    owner_id: Optional[UUID] = None
+    whatsapp_opt_in: bool = False
+    consent_status: Optional[str] = None
+    consent_purpose: str = "marketing"
+    consent_source: Optional[str] = None
+    consent_proof_ref: Optional[str] = None
+    policy_version: str = "2026-11"
+    utm_source: Optional[str] = None
+    utm_medium: Optional[str] = None
+    utm_campaign: Optional[str] = None
+    utm_term: Optional[str] = None
+    utm_content: Optional[str] = None
+    campaign_ref: Optional[str] = None
+    adset_ref: Optional[str] = None
+    ad_ref: Optional[str] = None
+    creative_ref: Optional[str] = None
+    click_id: Optional[str] = None
+    landing_page: Optional[str] = None
+    notes: Optional[str] = None
+    attributes: dict[str, Any] = Field(default_factory=dict)
+    occurred_at: Optional[datetime] = None
+    honeypot: Optional[str] = None
+
+
+class LeadIntakeResult(ORMModel):
+    lead: LeadRead
+    created: bool
+    duplicate: bool
+    matched_by: Optional[str] = None
+    intake_event_id: UUID
+    touchpoint_id: Optional[UUID] = None
+
+
+class LeadTouchpointRead(ORMModel):
+    id: UUID
+    lead_id: UUID
+    contact_id: Optional[UUID] = None
+    channel: str
+    source: str
+    medium: Optional[str] = None
+    campaign: Optional[str] = None
+    term: Optional[str] = None
+    content: Optional[str] = None
+    campaign_ref: Optional[str] = None
+    adset_ref: Optional[str] = None
+    ad_ref: Optional[str] = None
+    creative_ref: Optional[str] = None
+    click_id: Optional[str] = None
+    landing_page: Optional[str] = None
+    external_ref: Optional[str] = None
+    first_touch: bool
+    occurred_at: datetime
+    created_at: datetime
+
+
+class LeadIntakeEventRead(ORMModel):
+    id: UUID
+    request_version: str
+    provider: str
+    source: str
+    channel: Optional[str] = None
+    external_event_id: Optional[str] = None
+    idempotency_key: str
+    status: str
+    lead_id: Optional[UUID] = None
+    matched_by: Optional[str] = None
+    normalized: dict[str, Any]
+    error: Optional[str] = None
+    correlation_id: Optional[str] = None
+    occurred_at: datetime
+    created_at: datetime
+
+
+class IntakeFormCreate(ORMModel):
+    name: str = Field(min_length=1, max_length=160)
+    token: Optional[str] = Field(default=None, min_length=8, max_length=120)
+    source: str = Field(default="website", min_length=1, max_length=60)
+    default_owner_id: Optional[UUID] = None
+    default_territory_id: Optional[UUID] = None
+    settings: dict[str, Any] = Field(default_factory=dict)
+    is_active: bool = True
+
+
+class IntakeFormUpdate(ORMModel):
+    name: Optional[str] = None
+    source: Optional[str] = None
+    default_owner_id: Optional[UUID] = None
+    default_territory_id: Optional[UUID] = None
+    settings: Optional[dict[str, Any]] = None
+    is_active: Optional[bool] = None
+
+
+class IntakeFormRead(ORMModel):
+    id: UUID
+    name: str
+    token: str
+    source: str
+    default_owner_id: Optional[UUID] = None
+    default_territory_id: Optional[UUID] = None
+    settings: dict[str, Any]
+    is_active: bool
+    created_at: datetime
+
+
+class PublicLeadFormRequest(LeadIntakeRequest):
+    form_token: Optional[str] = None
+
+
+class LeadImportPreviewRequest(ORMModel):
+    filename: Optional[str] = None
+    rows: list[dict[str, Any]] = Field(min_length=1, max_length=5000)
+    idempotency_key: Optional[str] = None
+
+
+class LeadImportPreviewRow(ORMModel):
+    row_number: int
+    status: str
+    normalized: dict[str, Any] = Field(default_factory=dict)
+    errors: list[str] = Field(default_factory=list)
+    duplicate_lead_id: Optional[UUID] = None
+    duplicate_reason: Optional[str] = None
+
+
+class LeadImportPreviewResponse(ORMModel):
+    batch_id: UUID
+    status: str
+    row_count: int
+    valid_count: int
+    duplicate_count: int
+    invalid_count: int
+    rows: list[LeadImportPreviewRow]
+
+
+class LeadImportCommitRequest(ORMModel):
+    batch_id: UUID
+
+
+class LeadImportCommitResponse(ORMModel):
+    batch_id: UUID
+    status: str
+    committed_count: int

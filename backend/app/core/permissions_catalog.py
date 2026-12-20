@@ -13,7 +13,7 @@ MODULE_RESOURCES: dict[str, list[str]] = {
         "stage", "leadsource", "consent", "score", "engagement",
         "call", "inbox", "socialaccount", "socialmessage", "socialpost", "report", "outbox",
         "territory", "quota", "commissionrule", "commission", "email", "journey",
-        "journeyenrollment",
+        "journeyenrollment", "intakeform", "intakeevent", "touchpoint", "import",
     ],
     "inventory": ["category", "product", "stockmove"],
     "warehouse": ["warehouse", "bin"],
