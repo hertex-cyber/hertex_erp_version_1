@@ -11,6 +11,8 @@ from collections import defaultdict
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+from app.core.correlation import get_correlation_id
+
 logger = logging.getLogger("hertex.events")
 
 Handler = Callable[[dict[str, Any]], Awaitable[None]]
@@ -29,11 +31,14 @@ def subscribe(event_name: str) -> Callable[[Handler], Handler]:
 async def publish(
     event_name: str, payload: dict[str, Any], correlation_id: str | None = None
 ) -> None:
-    if correlation_id:
-        payload.setdefault("correlation_id", correlation_id)
+    resolved_correlation_id = (
+        correlation_id or payload.get("correlation_id") or get_correlation_id()
+    )
+    if resolved_correlation_id:
+        payload.setdefault("correlation_id", resolved_correlation_id)
     logger.info(
         "event.published",
-        extra={"event": event_name, "correlation_id": correlation_id},
+        extra={"event": event_name, "correlation_id": resolved_correlation_id},
     )
     handlers = list(_handlers.get(event_name, []))
     if not handlers:
@@ -43,4 +48,8 @@ async def publish(
     )
     for result in results:
         if isinstance(result, Exception):
-            logger.exception("event.handler_failed", exc_info=result, extra={"event": event_name})
+            logger.exception(
+                "event.handler_failed",
+                exc_info=result,
+                extra={"event": event_name, "correlation_id": resolved_correlation_id},
+            )

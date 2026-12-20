@@ -112,7 +112,14 @@ async def add_message(
     )
     await db.commit()
     await db.refresh(message)
-    await publish("ticket.message.created", {"ticket_id": str(ticket.id), "message_id": str(message.id)})
+    await publish(
+        "ticket.message.created",
+        {
+            "ticket_id": str(ticket.id),
+            "message_id": str(message.id),
+            "tenant_id": str(ticket.tenant_id) if ticket.tenant_id else None,
+        },
+    )
     return message
 
 

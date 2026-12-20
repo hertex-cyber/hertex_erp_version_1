@@ -7,9 +7,11 @@ from typing import Any, Optional
 from uuid import UUID
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
+from app.core.correlation import get_correlation_id
 from app.core.exceptions import ForbiddenError
 from app.modules.integrations.adapters import DeliveryResult, WhatsAppCloudAdapter
 from app.modules.integrations.models import ChannelBinding, ChannelMessage, WebhookEvent
@@ -24,9 +26,7 @@ def _phone_digits(value: str | None) -> str:
 def verify_meta_signature(raw: bytes, header: str | None) -> bool:
     secret = settings.META_APP_SECRET
     if not secret:
-        if settings.ENVIRONMENT == "production":
-            raise ForbiddenError("META_APP_SECRET is not configured")
-        return True
+        raise ForbiddenError("META_APP_SECRET is not configured")
     expected = "sha256=" + hmac.new(secret.encode(), raw, hashlib.sha256).hexdigest()
     return bool(header and hmac.compare_digest(header, expected))
 
@@ -86,8 +86,20 @@ async def record_webhook_event(
         payload=payload,
         status="received",
     )
-    db.add(event)
-    await db.flush()
+    try:
+        async with db.begin_nested():
+            db.add(event)
+            await db.flush()
+    except IntegrityError:
+        logger.info(
+            "engage.webhook.duplicate provider=%s event_type=%s external_event_id=%s tenant_id=%s",
+            provider,
+            event_type,
+            external_event_id,
+            tenant_id,
+            extra={"correlation_id": get_correlation_id(), "tenant_id": str(tenant_id)},
+        )
+        return None
     return event
 
 
@@ -119,6 +131,7 @@ async def _whatsapp_consent(
             ConsentRecord.subject_type == ("lead" if isinstance(subject, Lead) else "contact"),
             ConsentRecord.subject_id == subject.id,
             ConsentRecord.channel == "whatsapp",
+            ConsentRecord.purpose == "marketing",
         )
         .order_by(ConsentRecord.captured_at.desc(), ConsentRecord.created_at.desc())
         .limit(1)
@@ -128,13 +141,6 @@ async def _whatsapp_consent(
     now = datetime.now(timezone.utc)
     if consent is not None and consent.status == "opted_in":
         captured_at = consent.captured_at or consent.created_at
-        if captured_at is not None:
-            if captured_at.tzinfo is None:
-                captured_at = captured_at.replace(tzinfo=timezone.utc)
-            if now - captured_at <= timedelta(hours=24):
-                return True
-    elif consent is None and subject.whatsapp_opt_in:
-        captured_at = subject.consent_captured_at or subject.created_at
         if captured_at is not None:
             if captured_at.tzinfo is None:
                 captured_at = captured_at.replace(tzinfo=timezone.utc)
@@ -205,10 +211,13 @@ async def send_message(
         await db.flush()
 
     logger.info(
-        "engage.send channel=%s to=%s template=%s status=%s",
+        "engage.send channel=%s to=%s template=%s status=%s tenant_id=%s message_id=%s",
         channel,
         to,
         template,
         message.status,
+        tenant_id,
+        message.id,
+        extra={"correlation_id": get_correlation_id(), "tenant_id": str(tenant_id)},
     )
     return message

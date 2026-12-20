@@ -228,6 +228,7 @@ async def capture(
         subject_type=payload.subject_type,
         subject_id=payload.subject_id,
         channel=payload.channel,
+        purpose=payload.purpose,
         status=payload.status,
         source=payload.source,
         policy_version=payload.policy_version,
@@ -245,13 +246,17 @@ async def consent_state(
     subject_type: str,
     subject_id: UUID,
     channel: str = Query("whatsapp"),
+    purpose: str = Query("marketing"),
     user: User = Depends(require_permissions("crm.consent.read")),
     db: AsyncSession = Depends(get_db),
 ):
-    record = await current_consent(db, require_tenant(user), subject_type, subject_id, channel)
+    record = await current_consent(
+        db, require_tenant(user), subject_type, subject_id, channel, purpose=purpose
+    )
     return {
         "status": record.status if record else "unknown",
         "channel": channel,
+        "purpose": purpose,
         "record": record,
     }
 
@@ -269,6 +274,7 @@ async def revoke(
         subject_type=original.subject_type,
         subject_id=original.subject_id,
         channel=original.channel,
+        purpose=original.purpose,
         status="revoked",
         source="consent.revoke",
         policy_version=original.policy_version,

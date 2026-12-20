@@ -7,6 +7,7 @@ from uuid import UUID
 from fastapi import Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.correlation import get_correlation_id
 from app.modules.identity.models import AuditLog, User
 
 REDACTED_KEYS = {
@@ -94,6 +95,7 @@ async def record_audit(
         user_agent=request.headers.get("user-agent") if request else None,
         on_behalf_of_id=UUID(str(on_behalf_of)) if on_behalf_of else None,
         correlation_id=correlation_id
+        or get_correlation_id()
         or (request.headers.get("x-correlation-id") if request is not None and request.headers else None),
     )
     db.add(log)

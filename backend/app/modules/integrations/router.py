@@ -1,4 +1,5 @@
 import json
+import logging
 import math
 from datetime import datetime, timezone
 from typing import Any, Optional
@@ -11,6 +12,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
+from app.core.correlation import get_correlation_id
 from app.core.deps import require_permissions
 from app.core.events import publish
 from app.core.exceptions import ConflictError, ForbiddenError
@@ -36,6 +38,7 @@ from app.modules.integrations.service import (
 )
 
 router = APIRouter(prefix="/integrations")
+logger = logging.getLogger("hertex.integrations")
 
 
 async def _default_tenant_id(db: AsyncSession) -> Optional[UUID]:
@@ -97,16 +100,25 @@ async def whatsapp_webhook(request: Request, db: AsyncSession = Depends(get_db))
     created = 0
     duplicates = 0
     message_ids: list[str] = []
+    tenant_id: Optional[UUID] = None
 
     for entry in payload.get("entry", []):
         external_ref = (
             (entry.get("metadata") or {}).get("phone_number_id") or entry.get("id")
         )
-        tenant_id = (
-            await resolve_tenant_id(db, "whatsapp", external_ref)
-            or await resolve_tenant_id(db, "meta", external_ref)
-            or await _default_tenant_id(db)
+        resolved_tenant = await resolve_tenant_id(db, "whatsapp", external_ref) or (
+            await resolve_tenant_id(db, "meta", external_ref)
         )
+        if resolved_tenant is None:
+            if settings.ENVIRONMENT == "production":
+                logger.warning(
+                    "integrations.webhook.unmapped_tenant external_ref=%s",
+                    external_ref,
+                    extra={"correlation_id": get_correlation_id()},
+                )
+                raise ForbiddenError("No tenant mapping for webhook")
+            resolved_tenant = await _default_tenant_id(db)
+        tenant_id = resolved_tenant
         if tenant_id is None:
             raise ForbiddenError("No tenant mapping for webhook")
         for change in entry.get("changes", []):
@@ -180,7 +192,10 @@ async def whatsapp_webhook(request: Request, db: AsyncSession = Depends(get_db))
                     signature_valid=signature_valid,
                 )
                 if event is None or await db.scalar(
-                    select(ChannelMessage.id).where(ChannelMessage.external_id == str(external_id))
+                    select(ChannelMessage.id).where(
+                        ChannelMessage.tenant_id == tenant_id,
+                        ChannelMessage.external_id == str(external_id),
+                    )
                 ):
                     duplicates += 1
                     continue
@@ -236,8 +251,16 @@ async def whatsapp_webhook(request: Request, db: AsyncSession = Depends(get_db))
                 "channel": "whatsapp",
                 "count": len(message_ids),
                 "message_ids": message_ids,
+                "tenant_id": str(tenant_id) if tenant_id else None,
             },
         )
+    logger.info(
+        "integrations.webhook.processed created=%s duplicates=%s tenant_id=%s",
+        created,
+        duplicates,
+        tenant_id,
+        extra={"correlation_id": get_correlation_id(), "tenant_id": str(tenant_id)},
+    )
     return {"status": "ok", "received": created, "duplicates": duplicates}
 
 

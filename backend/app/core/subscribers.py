@@ -49,13 +49,17 @@ async def link_inbound_messages(payload: dict[str, Any]) -> None:
         ).all()
         linked = 0
         for message in messages:
+            if message.tenant_id is None:
+                continue
             target = _phone_digits(message.contact_phone)
             if not target:
                 continue
             leads = (
                 await db.scalars(
                     select(Lead).where(
-                        Lead.phone.is_not(None), Lead.is_active.is_(True)
+                        Lead.tenant_id == message.tenant_id,
+                        Lead.phone.is_not(None),
+                        Lead.is_active.is_(True),
                     )
                 )
             ).all()

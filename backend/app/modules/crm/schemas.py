@@ -371,6 +371,7 @@ class ConsentCaptureRequest(ORMModel):
     subject_type: str = Field(min_length=1, max_length=40)
     subject_id: UUID
     channel: str = Field(min_length=1, max_length=40)
+    purpose: str = Field(default="marketing", min_length=1, max_length=40)
     status: str = Field(pattern="^(opted_in|opted_out|revoked|unknown)$")
     source: str = Field(min_length=1, max_length=120)
     policy_version: str = "2026-11"
@@ -383,6 +384,7 @@ class ConsentRead(ORMModel):
     subject_type: str
     subject_id: UUID
     channel: str
+    purpose: str
     status: str
     source: str
     policy_version: str
@@ -395,6 +397,7 @@ class ConsentRead(ORMModel):
 class ConsentStateRead(ORMModel):
     status: str
     channel: str
+    purpose: str = "marketing"
     record: Optional[ConsentRead] = None
 
 

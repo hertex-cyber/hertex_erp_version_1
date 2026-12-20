@@ -426,6 +426,13 @@ class ConsentRecord(TenantBaseModel):
     subject_type: Mapped[str] = mapped_column(String(40), nullable=False, index=True)
     subject_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False, index=True)
     channel: Mapped[str] = mapped_column(String(40), nullable=False, index=True)
+    purpose: Mapped[str] = mapped_column(
+        String(40),
+        default="marketing",
+        server_default=text("'marketing'"),
+        nullable=False,
+        index=True,
+    )
     status: Mapped[str] = mapped_column(String(20), nullable=False, index=True)
     source: Mapped[str] = mapped_column(String(120), nullable=False)
     policy_version: Mapped[str] = mapped_column(String(40), default="2026-11", nullable=False)

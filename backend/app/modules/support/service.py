@@ -3,6 +3,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.correlation import get_correlation_id
 from app.core.events import publish
 from app.modules.identity.models import User
 from app.modules.projects import models as pm
@@ -81,6 +82,7 @@ async def ensure_project_work_item(db: AsyncSession, user: User, ticket: Ticket)
             select(Customer).where(
                 Customer.id == ticket.customer_id,
                 Customer.is_active.is_(True),
+                Customer.tenant_id == (ticket.tenant_id or user.tenant_id),
             )
         )
     project = await _resolve_project(db, user, ticket, customer)
@@ -128,7 +130,7 @@ async def ensure_project_work_item(db: AsyncSession, user: User, ticket: Ticket)
     await db.commit()
     await publish(
         "support.work_item_created",
-        details,
-        correlation_id=str(user.id),
+        {**details, "tenant_id": str(ticket.tenant_id) if ticket.tenant_id else None},
+        correlation_id=get_correlation_id(),
     )
     return ticket

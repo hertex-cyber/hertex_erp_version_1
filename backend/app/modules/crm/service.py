@@ -1,4 +1,5 @@
 import hashlib
+import logging
 import re
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
@@ -9,6 +10,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.audit import record_audit
+from app.core.correlation import get_correlation_id
 from app.core.crud import tenant_scoped
 from app.core.events import publish
 from app.core.exceptions import ConflictError, ForbiddenError, NotFoundError, ValidationError
@@ -56,6 +58,7 @@ from app.modules.identity.models import User
 
 CONSENT_POLICY = "2026-11"
 RUBRIC_VERSION = "rubric-v1"
+logger = logging.getLogger("hertex.crm")
 
 
 def phone_key(value: Optional[str]) -> str:
@@ -146,6 +149,7 @@ async def capture_consent(
     channel: str,
     status: str,
     source: str,
+    purpose: str = "marketing",
     policy_version: str = CONSENT_POLICY,
     proof_ref: Optional[str] = None,
     captured_at: Optional[datetime] = None,
@@ -153,6 +157,9 @@ async def capture_consent(
 ) -> ConsentRecord:
     if subject_type not in {"lead", "contact"}:
         raise ValidationError("Consent subject must be a lead or contact")
+    purpose = (purpose or "").strip().lower()
+    if not purpose:
+        raise ValidationError("Consent purpose is required")
     model = Lead if subject_type == "lead" else Contact
     subject = await db.scalar(
         select(model).where(model.id == subject_id, model.tenant_id == tenant_id)
@@ -166,6 +173,7 @@ async def capture_consent(
         subject_type=subject_type,
         subject_id=subject_id,
         channel=channel,
+        purpose=purpose,
         status=status,
         source=source,
         policy_version=policy_version,
@@ -173,9 +181,11 @@ async def capture_consent(
         captured_at=captured_at or _now(),
     )
     db.add(record)
-    subject.whatsapp_opt_in = status == "opted_in" if channel == "whatsapp" else subject.whatsapp_opt_in
-    subject.consent_captured_at = record.captured_at
-    subject.consent_source = source
+    if purpose == "marketing":
+        if channel == "whatsapp":
+            subject.whatsapp_opt_in = status == "opted_in"
+        subject.consent_captured_at = record.captured_at
+        subject.consent_source = source
     await db.flush()
     return record
 
@@ -186,17 +196,19 @@ async def current_consent(
     subject_type: str,
     subject_id: UUID,
     channel: str,
+    *,
+    purpose: Optional[str] = "marketing",
 ) -> Optional[ConsentRecord]:
+    stmt = select(ConsentRecord).where(
+        ConsentRecord.tenant_id == tenant_id,
+        ConsentRecord.subject_type == subject_type,
+        ConsentRecord.subject_id == subject_id,
+        ConsentRecord.channel == channel,
+    )
+    if purpose is not None:
+        stmt = stmt.where(ConsentRecord.purpose == purpose)
     return await db.scalar(
-        select(ConsentRecord)
-        .where(
-            ConsentRecord.tenant_id == tenant_id,
-            ConsentRecord.subject_type == subject_type,
-            ConsentRecord.subject_id == subject_id,
-            ConsentRecord.channel == channel,
-        )
-        .order_by(ConsentRecord.captured_at.desc(), ConsentRecord.created_at.desc())
-        .limit(1)
+        stmt.order_by(ConsentRecord.captured_at.desc(), ConsentRecord.created_at.desc()).limit(1)
     )
 
 
@@ -360,19 +372,24 @@ async def ingest_channel_message(
         phone=phone,
         source="whatsapp",
         external_ref=f"whatsapp:{phone_key(phone)}",
-        whatsapp_opt_in=True,
+        whatsapp_opt_in=False,
         actor_id=actor_id,
     )
-    await capture_consent(
-        db,
-        tenant_id,
-        subject_type="lead",
-        subject_id=lead.id,
-        channel="whatsapp",
-        status="opted_in",
-        source="whatsapp.inbound_session",
-        actor_id=actor_id,
+    existing_consent = await current_consent(
+        db, tenant_id, "lead", lead.id, "whatsapp", purpose="marketing"
     )
+    if existing_consent is None:
+        await capture_consent(
+            db,
+            tenant_id,
+            subject_type="lead",
+            subject_id=lead.id,
+            channel="whatsapp",
+            purpose="marketing",
+            status="unknown",
+            source="whatsapp.inbound_session",
+            actor_id=actor_id,
+        )
     engagement = await record_engagement(
         db,
         tenant_id,
@@ -403,6 +420,13 @@ async def ingest_channel_message(
     await db.commit()
     await db.refresh(lead)
     await db.refresh(engagement)
+    logger.info(
+        "crm.ingest.whatsapp lead_id=%s message_id=%s tenant_id=%s",
+        lead.id,
+        message_id,
+        tenant_id,
+        extra={"correlation_id": get_correlation_id(), "tenant_id": str(tenant_id)},
+    )
     return lead, engagement
 
 
@@ -428,20 +452,24 @@ async def ingest_meta_lead(
         phone=phone,
         source="meta_lead_ads",
         external_ref=external_ref,
-        whatsapp_opt_in=bool(phone),
+        whatsapp_opt_in=False,
         utm_source=utm_source,
         utm_medium=utm_medium,
         utm_campaign=utm_campaign,
         actor_id=actor_id,
     )
-    if phone:
+    existing_consent = await current_consent(
+        db, tenant_id, "lead", lead.id, "whatsapp", purpose="marketing"
+    )
+    if existing_consent is None:
         await capture_consent(
             db,
             tenant_id,
             subject_type="lead",
             subject_id=lead.id,
             channel="whatsapp",
-            status="opted_in",
+            purpose="marketing",
+            status="unknown",
             source="meta.leadgen",
             actor_id=actor_id,
         )
@@ -460,6 +488,14 @@ async def ingest_meta_lead(
     )
     await db.commit()
     await db.refresh(lead)
+    logger.info(
+        "crm.ingest.meta_lead lead_id=%s created=%s external_ref=%s tenant_id=%s",
+        lead.id,
+        created,
+        external_ref,
+        tenant_id,
+        extra={"correlation_id": get_correlation_id(), "tenant_id": str(tenant_id)},
+    )
     return lead, created
 
 
@@ -479,7 +515,7 @@ async def enqueue_outbox(
         entity_type=entity_type,
         entity_id=entity_id,
         payload=payload,
-        correlation_id=correlation_id,
+        correlation_id=correlation_id or get_correlation_id(),
     )
     db.add(event)
     await db.flush()
@@ -729,7 +765,11 @@ async def transition_deal(
     deal.weighted_amount = (Decimal(deal.amount or 0) * Decimal(deal.probability or 0) / Decimal(100)).quantize(Decimal("0.01"))
 
     if deal.lead_id:
-        lead = await db.scalar(select(Lead).where(Lead.id == deal.lead_id))
+        lead = await db.scalar(
+            select(Lead).where(
+                Lead.id == deal.lead_id, Lead.tenant_id == require_tenant(user)
+            )
+        )
         if lead is not None and event_type == "deal.won":
             lead.status = "won"
             lead.lost_reason = None
@@ -743,7 +783,9 @@ async def transition_deal(
     if event_type == "deal.won":
         await calculate_commissions_for_deal(db, tenant_id, deal)
         if deal.lead_id:
-            lead = await db.scalar(select(Lead).where(Lead.id == deal.lead_id))
+            lead = await db.scalar(
+                select(Lead).where(Lead.id == deal.lead_id, Lead.tenant_id == tenant_id)
+            )
             if lead is not None:
                 await enroll_journeys(
                     db, tenant_id, "deal.won", lead=lead, deal=deal
@@ -792,13 +834,38 @@ async def merge_leads(db: AsyncSession, user: User, primary_id: UUID, duplicate_
     if primary.id == duplicate.id:
         raise ValidationError("Cannot merge a lead into itself")
 
-    for model in (Engagement, Deal, Activity, ConsentRecord):
-        field = "lead_id" if model is not ConsentRecord else "subject_id"
+    tenant_id = require_tenant(user)
+    for model in (
+        Deal,
+        Engagement,
+        InboxAssignment,
+        JourneyEnrollment,
+        EmailEvent,
+        Call,
+    ):
         rows = await db.scalars(
-            select(model).where(model.tenant_id == require_tenant(user), field == duplicate.id)
+            select(model).where(model.tenant_id == tenant_id, model.lead_id == duplicate.id)
         )
         for row in rows:
-            setattr(row, field, primary.id)
+            row.lead_id = primary.id
+    lead_activities = await db.scalars(
+        select(Activity).where(
+            Activity.tenant_id == tenant_id,
+            Activity.related_entity == "lead",
+            Activity.related_id == duplicate.id,
+        )
+    )
+    for activity in lead_activities:
+        activity.related_id = primary.id
+    consent_rows = await db.scalars(
+        select(ConsentRecord).where(
+            ConsentRecord.tenant_id == tenant_id,
+            ConsentRecord.subject_type == "lead",
+            ConsentRecord.subject_id == duplicate.id,
+        )
+    )
+    for row in consent_rows:
+        row.subject_id = primary.id
 
     primary.engagement_count = (primary.engagement_count or 0) + (duplicate.engagement_count or 0)
     primary.last_activity_at = max(
@@ -1136,6 +1203,14 @@ async def assign_inbox_conversation(
         assignment.closed_at = _now()
     await db.commit()
     await db.refresh(assignment)
+    logger.info(
+        "crm.inbox.assigned conversation_key=%s channel=%s assignee_id=%s tenant_id=%s",
+        conversation_key,
+        channel,
+        assignee_id,
+        tenant_id,
+        extra={"correlation_id": get_correlation_id(), "tenant_id": str(tenant_id)},
+    )
     return assignment
 
 
@@ -1344,12 +1419,16 @@ async def _apply_deal_handoff(
     existing.attempts = (existing.attempts or 0) + 1
 
     company = (
-        await db.scalar(select(Company).where(Company.id == deal.company_id))
+        await db.scalar(
+            select(Company).where(Company.id == deal.company_id, Company.tenant_id == tenant_id)
+        )
         if deal.company_id
         else None
     )
     contact = (
-        await db.scalar(select(Contact).where(Contact.id == deal.contact_id))
+        await db.scalar(
+            select(Contact).where(Contact.id == deal.contact_id, Contact.tenant_id == tenant_id)
+        )
         if deal.contact_id
         else None
     )
@@ -1420,6 +1499,13 @@ async def _apply_deal_handoff(
         deal.handoff_status = "failed"
         deal.handoff_error = str(exc)[:500]
         await db.flush()
+        logger.warning(
+            "crm.deal.handoff_failed deal_id=%s tenant_id=%s error=%s",
+            deal.id,
+            tenant_id,
+            exc,
+            extra={"correlation_id": get_correlation_id(), "tenant_id": str(tenant_id)},
+        )
         raise
     await db.flush()
     return existing
@@ -1489,6 +1575,14 @@ async def handoff_deal(
     )
     await db.commit()
     await db.refresh(handoff)
+    logger.info(
+        "crm.deal.handoff_completed deal_id=%s customer_id=%s sales_order_id=%s tenant_id=%s",
+        deal.id,
+        handoff.customer_id,
+        handoff.sales_order_id,
+        tenant_id,
+        extra={"correlation_id": get_correlation_id(), "tenant_id": str(tenant_id)},
+    )
     return handoff
 
 
@@ -2374,21 +2468,41 @@ async def process_journeys(db: AsyncSession, user: User) -> int:
     )
     processed = 0
     for enrollment in enrollments:
-        journey = await db.scalar(select(Journey).where(Journey.id == enrollment.journey_id))
+        journey = await db.scalar(
+            select(Journey).where(
+                Journey.id == enrollment.journey_id,
+                Journey.tenant_id == enrollment.tenant_id,
+            )
+        )
         if journey is None:
             continue
         lead = (
-            await db.scalar(select(Lead).where(Lead.id == enrollment.lead_id))
+            await db.scalar(
+                select(Lead).where(
+                    Lead.id == enrollment.lead_id,
+                    Lead.tenant_id == enrollment.tenant_id,
+                )
+            )
             if enrollment.lead_id
             else None
         )
         contact = (
-            await db.scalar(select(Contact).where(Contact.id == enrollment.contact_id))
+            await db.scalar(
+                select(Contact).where(
+                    Contact.id == enrollment.contact_id,
+                    Contact.tenant_id == enrollment.tenant_id,
+                )
+            )
             if enrollment.contact_id
             else None
         )
         deal = (
-            await db.scalar(select(Deal).where(Deal.id == enrollment.deal_id))
+            await db.scalar(
+                select(Deal).where(
+                    Deal.id == enrollment.deal_id,
+                    Deal.tenant_id == enrollment.tenant_id,
+                )
+            )
             if enrollment.deal_id
             else None
         )
