@@ -205,6 +205,8 @@ EXTRA_PERMISSIONS: dict[str, tuple[str, str, str]] = {
     "crm.lead.escalate": ("crm", "escalate", "Process CRM response and assignment SLA escalations"),
     "crm.journey.publish": ("crm", "publish", "Publish and version CRM journeys"),
     "crm.journey.replay": ("crm", "replay", "Replay dead-lettered CRM journey steps"),
+    "support.sla.manage": ("support", "manage", "Manage Support SLA policies and breach processing"),
+    "support.queue.manage": ("support", "manage", "Manage Support queues, members and assignment routing"),
     "projects.finance.read": ("projects", "read", "Read project finance data"),
     "projects.billing.review": ("projects", "review", "Review project billing runs"),
     "projects.billing.approve": ("projects", "approve", "Approve project billing runs"),

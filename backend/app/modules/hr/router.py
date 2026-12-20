@@ -93,6 +93,7 @@ from app.modules.hr.schemas import (
     EmployeeStatutoryIdsUpdate,
     EmployeeUpdate,
     EsslImportRequest,
+    HrNotificationRequest,
     HRRecordCreate,
     HRRecordRead,
     HRRecordUpdate,
@@ -102,7 +103,6 @@ from app.modules.hr.schemas import (
     LeaveDecisionRequest,
     LeaveRead,
     LeaveUpdate,
-    NotificationRequest,
     OfferAcceptRequest,
     OfferCreateRequest,
     OfferDecisionRequest,
@@ -1241,7 +1241,7 @@ async def accept_offer(
 
 @router.post("/notifications", response_model=HRRecordRead, status_code=201, tags=["HR · Recruitment"])
 async def send_notification(
-    payload: NotificationRequest,
+    payload: HrNotificationRequest,
     request: Request,
     user: User = Depends(require_recruitment_write),
     db: AsyncSession = Depends(get_db),

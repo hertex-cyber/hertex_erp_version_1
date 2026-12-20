@@ -81,6 +81,53 @@ async def link_inbound_messages(payload: dict[str, Any]) -> None:
             logger.info("event.inbound_linked count=%s", linked)
 
 
+@subscribe("channel_message.received")
+async def route_inbound_messages_to_tickets(payload: dict[str, Any]) -> None:
+    from app.modules.integrations.models import ChannelMessage
+    from app.modules.support.service import ingest_inbound_to_ticket
+
+    try:
+        message_ids = [UUID(str(value)) for value in payload.get("message_ids") or []]
+    except ValueError:
+        return
+    if not message_ids:
+        return
+
+    async with AsyncSessionLocal() as db:
+        messages = (
+            await db.scalars(
+                select(ChannelMessage).where(
+                    ChannelMessage.id.in_(message_ids),
+                    ChannelMessage.direction == "inbound",
+                )
+            )
+        ).all()
+        processed = 0
+        for message in messages:
+            if message.tenant_id is None:
+                continue
+            body = (
+                (message.payload or {}).get("text", {}).get("body")
+                or (message.payload or {}).get("body")
+                or ""
+            )
+            await ingest_inbound_to_ticket(
+                db,
+                tenant_id=message.tenant_id,
+                channel=message.channel,
+                body=str(body),
+                phone=message.contact_phone,
+                contact_name=message.contact_name,
+                channel_message_id=message.id,
+                external_message_id=message.external_id,
+                payload=message.payload or {},
+            )
+            processed += 1
+        if processed:
+            await db.commit()
+            logger.info("event.inbound_tickets count=%s", processed)
+
+
 async def _record_project_integration_activity(
     payload: dict[str, Any], *, entity_type: str, entity_key: str, action: str
 ) -> None:

@@ -465,7 +465,7 @@ class OfferAcceptRequest(ORMModel):
     date_of_joining: Optional[date] = None
 
 
-class NotificationRequest(ORMModel):
+class HrNotificationRequest(ORMModel):
     channel: str = "whatsapp"
     to: str
     body: str
