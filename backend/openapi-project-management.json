@@ -986,61 +986,6 @@
         "title": "IntakeSubmit",
         "type": "object"
       },
-      "NotificationRequest": {
-        "properties": {
-          "body": {
-            "minLength": 1,
-            "title": "Body",
-            "type": "string"
-          },
-          "channel": {
-            "pattern": "^(email|whatsapp|calendar)$",
-            "title": "Channel",
-            "type": "string"
-          },
-          "consent_reference": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Consent Reference"
-          },
-          "entity_id": {
-            "format": "uuid",
-            "title": "Entity Id",
-            "type": "string"
-          },
-          "entity_type": {
-            "default": "project",
-            "title": "Entity Type",
-            "type": "string"
-          },
-          "template": {
-            "maxLength": 80,
-            "minLength": 2,
-            "title": "Template",
-            "type": "string"
-          },
-          "to": {
-            "minLength": 3,
-            "title": "To",
-            "type": "string"
-          }
-        },
-        "required": [
-          "channel",
-          "to",
-          "template",
-          "body",
-          "entity_id"
-        ],
-        "title": "NotificationRequest",
-        "type": "object"
-      },
       "Page_ProjectActivityRead_": {
         "properties": {
           "items": {
@@ -23239,6 +23184,61 @@
         ],
         "title": "WorkloadRow",
         "type": "object"
+      },
+      "app__modules__projects__schemas__NotificationRequest": {
+        "properties": {
+          "body": {
+            "minLength": 1,
+            "title": "Body",
+            "type": "string"
+          },
+          "channel": {
+            "pattern": "^(email|whatsapp|calendar)$",
+            "title": "Channel",
+            "type": "string"
+          },
+          "consent_reference": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Consent Reference"
+          },
+          "entity_id": {
+            "format": "uuid",
+            "title": "Entity Id",
+            "type": "string"
+          },
+          "entity_type": {
+            "default": "project",
+            "title": "Entity Type",
+            "type": "string"
+          },
+          "template": {
+            "maxLength": 80,
+            "minLength": 2,
+            "title": "Template",
+            "type": "string"
+          },
+          "to": {
+            "minLength": 3,
+            "title": "To",
+            "type": "string"
+          }
+        },
+        "required": [
+          "channel",
+          "to",
+          "template",
+          "body",
+          "entity_id"
+        ],
+        "title": "NotificationRequest",
+        "type": "object"
       }
     },
     "securitySchemes": {
@@ -34429,7 +34429,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/NotificationRequest"
+                "$ref": "#/components/schemas/app__modules__projects__schemas__NotificationRequest"
               }
             }
           },
@@ -34612,8 +34612,8 @@
             "name": "limit",
             "required": false,
             "schema": {
-              "default": 50,
-              "maximum": 200,
+              "default": 200,
+              "maximum": 1000,
               "minimum": 1,
               "title": "Limit",
               "type": "integer"

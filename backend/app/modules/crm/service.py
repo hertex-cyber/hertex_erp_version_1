@@ -2358,14 +2358,20 @@ async def enroll_journeys(
             continue
         if lead is not None:
             existing = await db.scalar(
-                select(JourneyEnrollment).where(
+                select(JourneyEnrollment)
+                .where(
                     JourneyEnrollment.tenant_id == tenant_id,
                     JourneyEnrollment.journey_id == journey.id,
                     JourneyEnrollment.lead_id == lead.id,
                 )
+                .order_by(JourneyEnrollment.created_at.desc())
+                .limit(1)
             )
-            if existing is not None and not journey.reentry:
-                continue
+            if existing is not None:
+                if not journey.reentry:
+                    continue
+                if existing.status in {"active", "waiting"}:
+                    continue
         else:
             existing = None
         now = _now()
@@ -2377,6 +2383,7 @@ async def enroll_journeys(
             deal_id=deal.id if deal else None,
             status="active",
             current_step=0,
+            journey_version=journey.published_version or journey.version or 1,
             enrolled_at=now,
             next_run_at=now,
         )
@@ -2453,56 +2460,6 @@ async def _execute_journey_steps(
 
 
 async def process_journeys(db: AsyncSession, user: User) -> int:
-    enrollments = list(
-        (
-            await db.scalars(
-                tenant_scoped(select(JourneyEnrollment), JourneyEnrollment, user).where(
-                    JourneyEnrollment.status == "active"
-                )
-            )
-        ).all()
-    )
-    processed = 0
-    for enrollment in enrollments:
-        journey = await db.scalar(
-            select(Journey).where(
-                Journey.id == enrollment.journey_id,
-                Journey.tenant_id == enrollment.tenant_id,
-            )
-        )
-        if journey is None:
-            continue
-        lead = (
-            await db.scalar(
-                select(Lead).where(
-                    Lead.id == enrollment.lead_id,
-                    Lead.tenant_id == enrollment.tenant_id,
-                )
-            )
-            if enrollment.lead_id
-            else None
-        )
-        contact = (
-            await db.scalar(
-                select(Contact).where(
-                    Contact.id == enrollment.contact_id,
-                    Contact.tenant_id == enrollment.tenant_id,
-                )
-            )
-            if enrollment.contact_id
-            else None
-        )
-        deal = (
-            await db.scalar(
-                select(Deal).where(
-                    Deal.id == enrollment.deal_id,
-                    Deal.tenant_id == enrollment.tenant_id,
-                )
-            )
-            if enrollment.deal_id
-            else None
-        )
-        await _execute_journey_steps(db, journey, enrollment, lead=lead, contact=contact, deal=deal)
-        processed += 1
-    await db.commit()
-    return processed
+    from app.modules.crm.journeys import process_journeys as run_journeys
+
+    return await run_journeys(db, user)

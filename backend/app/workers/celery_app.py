@@ -1,6 +1,8 @@
 from celery import Celery
 
 from app.core.config import settings
+from app.tasks.crm_sweeps import BEAT_SCHEDULE as CRM_BEAT_SCHEDULE
+from app.tasks.crm_sweeps import register as register_crm_sweeps
 from app.tasks.settings_sweeps import BEAT_SCHEDULE
 from app.tasks.settings_sweeps import register as register_settings_sweeps
 
@@ -12,6 +14,7 @@ celery_app = Celery(
 )
 
 register_settings_sweeps(celery_app)
+register_crm_sweeps(celery_app)
 
 celery_app.conf.update(
     task_serializer="json",
@@ -37,5 +40,6 @@ celery_app.conf.update(
             "schedule": 60 * 60 * 6,
         },
         **BEAT_SCHEDULE,
+        **CRM_BEAT_SCHEDULE,
     },
 )

@@ -867,6 +867,10 @@ class JourneyBase(ORMModel):
     conditions: dict[str, Any] = Field(default_factory=dict)
     steps: list[Any] = Field(default_factory=list)
     reentry: bool = False
+    goal: dict[str, Any] = Field(default_factory=dict)
+    exit_conditions: dict[str, Any] = Field(default_factory=dict)
+    quiet_hours: dict[str, Any] = Field(default_factory=dict)
+    channel_rules: dict[str, Any] = Field(default_factory=dict)
 
 
 class JourneyCreate(JourneyBase):
@@ -881,11 +885,18 @@ class JourneyUpdate(ORMModel):
     conditions: Optional[dict[str, Any]] = None
     steps: Optional[list[Any]] = None
     reentry: Optional[bool] = None
+    goal: Optional[dict[str, Any]] = None
+    exit_conditions: Optional[dict[str, Any]] = None
+    quiet_hours: Optional[dict[str, Any]] = None
+    channel_rules: Optional[dict[str, Any]] = None
     is_active: Optional[bool] = None
 
 
 class JourneyRead(JourneyBase):
     id: UUID
+    version: int
+    published_version: Optional[int] = None
+    published_at: Optional[datetime] = None
     is_active: bool
     created_at: datetime
 
@@ -898,10 +909,71 @@ class JourneyEnrollmentRead(ORMModel):
     deal_id: Optional[UUID] = None
     status: str
     current_step: int
+    journey_version: int = 1
     enrolled_at: datetime
     next_run_at: Optional[datetime] = None
     completed_at: Optional[datetime] = None
+    exit_reason: Optional[str] = None
+    error: Optional[str] = None
     created_at: datetime
+
+
+class JourneyVersionRead(ORMModel):
+    id: UUID
+    journey_id: UUID
+    version: int
+    name: str
+    description: Optional[str] = None
+    trigger_event: str
+    conditions: dict[str, Any] = Field(default_factory=dict)
+    steps: list[Any] = Field(default_factory=list)
+    goal: dict[str, Any] = Field(default_factory=dict)
+    exit_conditions: dict[str, Any] = Field(default_factory=dict)
+    quiet_hours: dict[str, Any] = Field(default_factory=dict)
+    channel_rules: dict[str, Any] = Field(default_factory=dict)
+    published_by_id: Optional[UUID] = None
+    published_at: datetime
+    created_at: datetime
+
+
+class JourneyStepExecutionRead(ORMModel):
+    id: UUID
+    journey_id: UUID
+    enrollment_id: UUID
+    step_index: int
+    action_key: str
+    action: str
+    status: str
+    attempt_count: int
+    max_attempts: int
+    next_attempt_at: Optional[datetime] = None
+    locked_at: Optional[datetime] = None
+    lock_owner: Optional[str] = None
+    idempotency_key: str
+    payload: dict[str, Any] = Field(default_factory=dict)
+    result: dict[str, Any] = Field(default_factory=dict)
+    last_error: Optional[str] = None
+    started_at: Optional[datetime] = None
+    completed_at: Optional[datetime] = None
+    dead_lettered_at: Optional[datetime] = None
+    replay_count: int = 0
+    created_at: datetime
+
+
+class JourneyValidationResponse(ORMModel):
+    valid: bool
+    errors: list[str] = Field(default_factory=list)
+
+
+class JourneyEnrollRequest(ORMModel):
+    lead_id: Optional[UUID] = None
+    contact_id: Optional[UUID] = None
+    deal_id: Optional[UUID] = None
+
+
+class TaskReminderProcessResponse(ORMModel):
+    reminders_sent: int
+    escalated: int
 
 
 class ContactMergeRequest(ORMModel):

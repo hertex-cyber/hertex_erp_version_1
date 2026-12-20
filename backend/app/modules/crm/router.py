@@ -1,5 +1,6 @@
 from decimal import Decimal
 from typing import Any
+from uuid import uuid4
 
 from fastapi import APIRouter, Request
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -8,6 +9,12 @@ from sqlalchemy.orm import selectinload
 from app.core.crud import build_crud_router
 from app.modules.crm.assignment_router import router as assignment_router
 from app.modules.crm.intake_router import router as intake_router
+from app.modules.crm.journey_router import router as journey_router
+from app.modules.crm.journeys import (
+    after_journey_create,
+    after_journey_update,
+    validate_journey_payload,
+)
 from app.modules.crm.models import (
     Activity,
     Call,
@@ -104,6 +111,7 @@ router = APIRouter(prefix="/crm")
 router.include_router(workflow_router)
 router.include_router(intake_router)
 router.include_router(assignment_router)
+router.include_router(journey_router)
 
 
 def _include(*args, **kwargs):
@@ -158,7 +166,7 @@ async def _after_lead_update(
     if "email" in data or "phone" in data:
         obj.dedupe_key = dedupe_key(obj.email, obj.phone)
     if interesting.intersection(data):
-        await rescore_lead(db, obj, user=user, source_event_id=f"lead:{obj.id}:updated", commit=False)
+        await rescore_lead(db, obj, user=user, source_event_id=f"lead:{obj.id}:updated:{uuid4().hex}", commit=False)
     if obj.territory_id is None:
         await assign_territory(db, tenant_id, obj, lead_context(obj))
     if data.get("status") == "qualified":
@@ -575,6 +583,9 @@ _include(
     entity="Journey",
     search_fields=("name", "description", "trigger_event"),
     filter_fields=("trigger_event", "status"),
+    before_write=validate_journey_payload,
+    after_create=after_journey_create,
+    after_update=after_journey_update,
 )
 
 _include(

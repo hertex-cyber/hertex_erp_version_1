@@ -202,15 +202,54 @@ class Journey(TenantBaseModel):
         JSON, default=list, server_default=text("'[]'"), nullable=False
     )
     reentry: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    version: Mapped[int] = mapped_column(
+        Integer, default=1, server_default=text("1"), nullable=False
+    )
+    published_version: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    published_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    goal: Mapped[dict[str, Any]] = mapped_column(
+        JSON, default=dict, server_default=text("'{}'"), nullable=False
+    )
+    exit_conditions: Mapped[dict[str, Any]] = mapped_column(
+        JSON, default=dict, server_default=text("'{}'"), nullable=False
+    )
+    quiet_hours: Mapped[dict[str, Any]] = mapped_column(
+        JSON, default=dict, server_default=text("'{}'"), nullable=False
+    )
+    channel_rules: Mapped[dict[str, Any]] = mapped_column(
+        JSON, default=dict, server_default=text("'{}'"), nullable=False
+    )
+
+
+class JourneyVersion(TenantBaseModel):
+    __tablename__ = "crm_journey_versions"
+    __table_args__ = (
+        UniqueConstraint(
+            "tenant_id", "journey_id", "version", name="uq_crm_journey_versions_tenant_journey_version"
+        ),
+    )
+
+    journey_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("crm_journeys.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    version: Mapped[int] = mapped_column(Integer, nullable=False)
+    name: Mapped[str] = mapped_column(String(160), nullable=False)
+    description: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    trigger_event: Mapped[str] = mapped_column(String(80), nullable=False)
+    conditions: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+    steps: Mapped[list[Any]] = mapped_column(JSON, default=list, nullable=False)
+    goal: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+    exit_conditions: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+    quiet_hours: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+    channel_rules: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+    published_by_id: Mapped[Optional[UUID]] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    published_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 
 class JourneyEnrollment(TenantBaseModel):
     __tablename__ = "crm_journey_enrollments"
-    __table_args__ = (
-        UniqueConstraint(
-            "tenant_id", "journey_id", "lead_id", name="uq_crm_journey_enrollments_tenant_journey_lead"
-        ),
-    )
 
     journey_id: Mapped[UUID] = mapped_column(
         PGUUID(as_uuid=True), ForeignKey("crm_journeys.id", ondelete="CASCADE"), nullable=False, index=True
@@ -226,10 +265,55 @@ class JourneyEnrollment(TenantBaseModel):
     )
     status: Mapped[str] = mapped_column(String(20), default="active", nullable=False, index=True)
     current_step: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    journey_version: Mapped[int] = mapped_column(
+        Integer, default=1, server_default=text("1"), nullable=False
+    )
     enrolled_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     next_run_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     completed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    exit_reason: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
     error: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+
+
+class JourneyStepExecution(TenantBaseModel):
+    __tablename__ = "crm_journey_step_executions"
+    __table_args__ = (
+        UniqueConstraint(
+            "tenant_id",
+            "enrollment_id",
+            "step_index",
+            "action_key",
+            name="uq_crm_journey_executions_tenant_enrollment_step",
+        ),
+    )
+
+    journey_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("crm_journeys.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    enrollment_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("crm_journey_enrollments.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    step_index: Mapped[int] = mapped_column(Integer, nullable=False)
+    action_key: Mapped[str] = mapped_column(String(120), nullable=False)
+    action: Mapped[str] = mapped_column(String(40), nullable=False)
+    status: Mapped[str] = mapped_column(String(20), default="pending", nullable=False, index=True)
+    attempt_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    max_attempts: Mapped[int] = mapped_column(Integer, default=3, nullable=False)
+    next_attempt_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True, index=True
+    )
+    locked_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    lock_owner: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
+    idempotency_key: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    payload: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+    result: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+    last_error: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    started_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    completed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    dead_lettered_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    replay_count: Mapped[int] = mapped_column(
+        Integer, default=0, server_default=text("0"), nullable=False
+    )
 
 
 class Company(TenantBaseModel):
@@ -426,6 +510,9 @@ class Activity(TenantBaseModel):
     )
     duration_seconds: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     reminder_sent_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    escalated_at: Mapped[Optional[datetime]] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
     owner_id: Mapped[Optional[UUID]] = mapped_column(
