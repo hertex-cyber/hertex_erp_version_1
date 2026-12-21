@@ -22,7 +22,12 @@ export function hasSessionCookie() {
 
 export function clearTokens() {
   accessToken = null
-  localStorage.removeItem('hertex.auth')
-  localStorage.removeItem('hertex.access')
-  localStorage.removeItem('hertex.refresh')
+  if (typeof localStorage !== 'undefined') {
+    localStorage.removeItem('hertex.auth')
+    localStorage.removeItem('hertex.access')
+    localStorage.removeItem('hertex.refresh')
+  }
+  if (typeof document !== 'undefined') {
+    document.cookie = `${CSRF_KEY}=; Max-Age=0; Path=/; SameSite=Lax`
+  }
 }

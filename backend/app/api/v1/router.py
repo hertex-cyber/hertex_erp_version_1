@@ -20,6 +20,7 @@ from app.modules.integrations.enterprise_router import (
 )
 from app.modules.integrations.external_router import router as external_integrations_router
 from app.modules.integrations.router import router as integrations_router
+from app.modules.integrations.social_oauth_router import router as social_oauth_router
 from app.modules.inventory.router import router as inventory_router
 from app.modules.marketing.router import router as marketing_router
 from app.modules.pos.router import router as pos_router
@@ -50,6 +51,7 @@ api_router.include_router(support_router)
 api_router.include_router(marketing_router)
 api_router.include_router(settings_router)
 api_router.include_router(integrations_router)
+api_router.include_router(social_oauth_router)
 api_router.include_router(external_integrations_router)
 api_router.include_router(enterprise_integrations_router)
 api_router.include_router(enterprise_webhook_router)

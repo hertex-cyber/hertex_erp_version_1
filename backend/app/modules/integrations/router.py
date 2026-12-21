@@ -13,12 +13,18 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.correlation import get_correlation_id
+from app.core.crypto import SecretDecryptionError, decrypt
 from app.core.deps import require_permissions
 from app.core.events import publish
 from app.core.exceptions import ConflictError, ForbiddenError
 from app.core.schemas import Page
 from app.db.session import get_db
-from app.modules.crm.service import ingest_channel_message, ingest_meta_lead
+from app.modules.crm.models import SocialAccount, SocialMessage
+from app.modules.crm.service import (
+    assign_inbox_conversation,
+    ingest_channel_message,
+    ingest_meta_lead,
+)
 from app.modules.identity.models import Tenant, User
 from app.modules.integrations.adapters import MetaLeadAdapter
 from app.modules.integrations.models import ChannelBinding, ChannelMessage, WebhookEvent
@@ -48,8 +54,11 @@ async def _default_tenant_id(db: AsyncSession) -> Optional[UUID]:
 
 def _parse_timestamp(value: Any) -> Optional[datetime]:
     try:
-        return datetime.fromtimestamp(int(value), tz=timezone.utc)
-    except (TypeError, ValueError, OSError):
+        timestamp = float(value)
+        if timestamp > 100_000_000_000:
+            timestamp /= 1000
+        return datetime.fromtimestamp(timestamp, tz=timezone.utc)
+    except (TypeError, ValueError, OverflowError, OSError):
         return None
 
 
@@ -140,7 +149,27 @@ async def whatsapp_webhook(request: Request, db: AsyncSession = Depends(get_db))
                     duplicates += 1
                     continue
                 try:
-                    fetched = await MetaLeadAdapter().fetch(leadgen_id) or {}
+                    page_account = await db.scalar(
+                        select(SocialAccount).where(
+                            SocialAccount.tenant_id == tenant_id,
+                            SocialAccount.channel == "facebook",
+                            SocialAccount.external_account_id == str(external_ref or ""),
+                            SocialAccount.is_active.is_(True),
+                        )
+                    )
+                    page_token = None
+                    if page_account and page_account.access_token_ciphertext:
+                        try:
+                            page_token = decrypt(
+                                page_account.access_token_ciphertext,
+                                page_account.access_token_nonce or b"",
+                                page_account.access_token_key_version or 0,
+                            )
+                        except SecretDecryptionError:
+                            raise ForbiddenError(
+                                "Connected Facebook Page token is unreadable; reconnect the account"
+                            ) from None
+                    fetched = await MetaLeadAdapter(token=page_token).fetch(leadgen_id) or {}
                     fields = _field_map(value, fetched)
                     name = (
                         _first_value(fields, "full_name", "name")
@@ -262,6 +291,205 @@ async def whatsapp_webhook(request: Request, db: AsyncSession = Depends(get_db))
         extra={"correlation_id": get_correlation_id(), "tenant_id": str(tenant_id)},
     )
     return {"status": "ok", "received": created, "duplicates": duplicates}
+
+
+@router.get("/meta/webhook", response_class=PlainTextResponse, tags=["Integrations · Meta"])
+async def meta_webhook_verify(request: Request):
+    params = request.query_params
+    verify_token = settings.META_WEBHOOK_VERIFY_TOKEN
+    if (
+        params.get("hub.mode") == "subscribe"
+        and verify_token
+        and params.get("hub.verify_token") == verify_token
+    ):
+        return PlainTextResponse(params.get("hub.challenge", ""))
+    return PlainTextResponse("verification failed", status_code=403)
+
+
+@router.post("/meta/webhook", tags=["Integrations · Meta"])
+async def meta_social_webhook(request: Request, db: AsyncSession = Depends(get_db)):
+    raw = await request.body()
+    signature_valid = verify_meta_signature(raw, request.headers.get("x-hub-signature-256"))
+    if not signature_valid:
+        raise ForbiddenError("Invalid Meta webhook signature")
+    try:
+        payload = json.loads(raw or b"{}")
+    except json.JSONDecodeError as exc:
+        raise ForbiddenError("Invalid Meta webhook payload") from exc
+    if not isinstance(payload, dict):
+        raise ForbiddenError("Invalid Meta webhook payload")
+
+    received = 0
+    duplicates = 0
+    for entry in payload.get("entry", []):
+        if not isinstance(entry, dict):
+            continue
+        external_account_id = str(entry.get("id") or "")
+        channel = "instagram" if payload.get("object") == "instagram" else "facebook"
+        tenant_id = await resolve_tenant_id(db, "meta", external_account_id)
+        if tenant_id is None:
+            if settings.ENVIRONMENT == "production":
+                raise ForbiddenError("No tenant mapping for Meta account")
+            continue
+        account = await db.scalar(
+            select(SocialAccount).where(
+                SocialAccount.tenant_id == tenant_id,
+                SocialAccount.channel == channel,
+                SocialAccount.external_account_id == external_account_id,
+                SocialAccount.is_active.is_(True),
+            )
+        )
+        if account is None:
+            continue
+
+        if channel == "facebook":
+            for change in entry.get("changes", []):
+                if not isinstance(change, dict) or change.get("field") != "leadgen":
+                    continue
+                value = change.get("value") or {}
+                leadgen_id = str(value.get("leadgen_id") or "")
+                if not leadgen_id:
+                    continue
+                webhook_event = await record_webhook_event(
+                    db,
+                    tenant_id=tenant_id,
+                    provider="meta",
+                    event_type="meta.leadgen",
+                    external_event_id=leadgen_id,
+                    payload=value,
+                    signature_valid=True,
+                )
+                if webhook_event is None:
+                    duplicates += 1
+                    continue
+                page_token = None
+                if account.access_token_ciphertext:
+                    try:
+                        page_token = decrypt(
+                            account.access_token_ciphertext,
+                            account.access_token_nonce or b"",
+                            account.access_token_key_version or 0,
+                        )
+                    except SecretDecryptionError as exc:
+                        raise ForbiddenError(
+                            "Connected Facebook Page token is unreadable; reconnect the account"
+                        ) from exc
+                fetched = await MetaLeadAdapter(token=page_token).fetch(leadgen_id) or {}
+                fields = _field_map(value, fetched)
+                name = (
+                    _first_value(fields, "full_name", "name")
+                    or " ".join(
+                        filter(
+                            None,
+                            [
+                                _first_value(fields, "first_name"),
+                                _first_value(fields, "last_name"),
+                            ],
+                        )
+                    )
+                    or f"Meta Lead {leadgen_id}"
+                )
+                await ingest_meta_lead(
+                    db,
+                    tenant_id,
+                    external_ref=leadgen_id,
+                    name=name,
+                    email=_first_value(fields, "email", "email_address"),
+                    phone=_first_value(fields, "phone_number", "phone", "whatsapp"),
+                    utm_source="meta_lead_ads",
+                    utm_medium=str(value.get("form_id") or "lead_ads"),
+                    utm_campaign=str(value.get("ad_id") or value.get("campaign_id") or ""),
+                    payload={**value, "fetched": fetched, "fields": fields},
+                )
+                webhook_event.status = "processed"
+                webhook_event.processed_at = datetime.now(timezone.utc)
+                webhook_event.attempts = 1
+                received += 1
+
+        incoming: list[dict[str, Any]] = []
+        for event in entry.get("messaging", []):
+            if isinstance(event, dict) and isinstance(event.get("message"), dict):
+                incoming.append(event)
+        for change in entry.get("changes", []):
+            if not isinstance(change, dict) or change.get("field") != "messages":
+                continue
+            value = change.get("value") or {}
+            for event in value.get("messages", []):
+                if isinstance(event, dict):
+                    incoming.append(
+                        {
+                            "sender": {"id": event.get("from")},
+                            "timestamp": event.get("timestamp"),
+                            "message": event,
+                        }
+                    )
+
+        for event in incoming:
+            message = event.get("message") or {}
+            external_message_id = message.get("mid") or message.get("id")
+            sender_id = (event.get("sender") or {}).get("id")
+            if not external_message_id or not sender_id:
+                continue
+            external_message_id = str(external_message_id)
+            webhook_event = await record_webhook_event(
+                db,
+                tenant_id=tenant_id,
+                provider="meta",
+                event_type="meta.social.message",
+                external_event_id=external_message_id,
+                payload=event,
+                signature_valid=True,
+            )
+            if webhook_event is None:
+                duplicates += 1
+                continue
+            existing = await db.scalar(
+                select(SocialMessage.id).where(
+                    SocialMessage.tenant_id == tenant_id,
+                    SocialMessage.account_id == account.id,
+                    SocialMessage.external_message_id == external_message_id,
+                )
+            )
+            if existing is not None:
+                webhook_event.status = "processed"
+                webhook_event.processed_at = datetime.now(timezone.utc)
+                duplicates += 1
+                continue
+            body = message.get("text") or ""
+            social_message = SocialMessage(
+                tenant_id=tenant_id,
+                account_id=account.id,
+                external_message_id=external_message_id,
+                direction="inbound",
+                author_external_id=str(sender_id),
+                body=str(body),
+                posted_at=_parse_timestamp(event.get("timestamp")) or datetime.now(timezone.utc),
+                payload=event,
+            )
+            db.add(social_message)
+            await db.flush()
+            await assign_inbox_conversation(
+                db,
+                tenant_id=tenant_id,
+                actor_id=None,
+                conversation_key=f"{channel}:{external_account_id}:{sender_id}",
+                channel=channel,
+                assignee_id=None,
+                status="open",
+                sla_minutes=60,
+                external_ref=external_message_id,
+            )
+            received += 1
+            await publish(
+                "social_message.received",
+                {
+                    "tenant_id": str(tenant_id),
+                    "social_message_id": str(social_message.id),
+                },
+            )
+
+    await db.commit()
+    return {"status": "ok", "received": received, "duplicates": duplicates}
 
 
 @router.get("/messages", response_model=Page[ChannelMessageRead], tags=["Integrations · Channels"])

@@ -69,7 +69,12 @@ def _recency_weight(value: Optional[datetime]) -> int:
     return 0
 
 
-def calculate_lead_score(lead: Lead, previous_score: Optional[int] = None) -> dict[str, Any]:
+def calculate_lead_score(
+    lead: Lead,
+    previous_score: Optional[int] = None,
+    *,
+    include_status: bool = True,
+) -> dict[str, Any]:
     features: dict[str, int] = {"base": 15}
     features["source"] = SOURCE_WEIGHTS.get((lead.source or "").lower(), 2)
     features["email"] = 10 if lead.email else 0
@@ -89,7 +94,8 @@ def calculate_lead_score(lead: Lead, previous_score: Optional[int] = None) -> di
     features["whatsapp_opt_in"] = 6 if lead.whatsapp_opt_in else 0
     features["engagement"] = min(15, (lead.engagement_count or 0) * 2)
     features["recency"] = _recency_weight(lead.last_activity_at)
-    features["status"] = STATUS_WEIGHTS.get((lead.status or "").lower(), 0)
+    if include_status:
+        features["status"] = STATUS_WEIGHTS.get((lead.status or "").lower(), 0)
 
     score = max(0, min(100, sum(features.values())))
     ranked = sorted(features.items(), key=lambda item: (-abs(item[1]), item[0]))

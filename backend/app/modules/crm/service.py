@@ -1,4 +1,3 @@
-import hashlib
 import logging
 import re
 from datetime import date, datetime, timedelta, timezone
@@ -6,12 +5,15 @@ from decimal import Decimal
 from typing import Any, Optional
 from uuid import UUID, uuid4
 
+import httpx
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.audit import record_audit
+from app.core.config import settings
 from app.core.correlation import get_correlation_id
 from app.core.crud import tenant_scoped
+from app.core.crypto import SecretDecryptionError, decrypt
 from app.core.events import publish
 from app.core.exceptions import ConflictError, ForbiddenError, NotFoundError, ValidationError
 from app.modules.crm.models import (
@@ -1254,8 +1256,53 @@ async def publish_social_post(db: AsyncSession, user: User, post_id: UUID) -> So
         raise ConflictError("Social post must be approved before publishing")
     if post.external_post_id:
         raise ConflictError("Social post has already been published")
-    digest = hashlib.sha256(f"{post.id}:{_now().isoformat()}".encode()).hexdigest()[:16]
-    post.external_post_id = f"local-{digest}"
+    account = await get_scoped(db, SocialAccount, post.account_id, user)
+    if not account.access_token_ciphertext or not account.access_token_nonce or not account.access_token_key_version:
+        raise ValidationError("Connect this social account before publishing")
+    expires_at = account.token_expires_at
+    if expires_at and expires_at.tzinfo is None:
+        expires_at = expires_at.replace(tzinfo=timezone.utc)
+    if expires_at and expires_at <= _now():
+        raise ValidationError("The social connection expired; reconnect the account before publishing")
+    try:
+        access_token = decrypt(
+            account.access_token_ciphertext,
+            account.access_token_nonce,
+            account.access_token_key_version,
+        )
+    except SecretDecryptionError as exc:
+        raise ValidationError("The social token is unreadable; reconnect the account") from exc
+
+    if account.channel == "facebook":
+        if post.media_refs:
+            raise ValidationError("Facebook publishing currently supports text posts only")
+        result = await _meta_publish(
+            f"/{account.external_account_id}/feed",
+            access_token,
+            {"message": post.body},
+        )
+    elif account.channel == "instagram":
+        if len(post.media_refs) != 1 or not post.media_refs[0].startswith("https://"):
+            raise ValidationError("Instagram publishing needs one publicly accessible HTTPS image URL")
+        container = await _meta_publish(
+            f"/{account.external_account_id}/media",
+            access_token,
+            {"image_url": post.media_refs[0], "caption": post.body},
+        )
+        creation_id = container.get("id")
+        if not isinstance(creation_id, str) or not creation_id:
+            raise ValidationError("Meta did not create an Instagram media container")
+        result = await _meta_publish(
+            f"/{account.external_account_id}/media_publish",
+            access_token,
+            {"creation_id": creation_id},
+        )
+    else:
+        raise ValidationError(f"Publishing is not supported for the {account.channel} channel")
+    external_post_id = result.get("id")
+    if not isinstance(external_post_id, str) or not external_post_id:
+        raise ValidationError("Meta did not return a published post identifier")
+    post.external_post_id = external_post_id
     post.status = "published"
     post.published_at = _now()
     await enqueue_outbox(
@@ -1285,6 +1332,30 @@ async def publish_social_post(db: AsyncSession, user: User, post_id: UUID) -> So
         },
     )
     return post
+
+
+async def _meta_publish(path: str, token: str, payload: dict[str, str]) -> dict[str, Any]:
+    url = f"https://graph.facebook.com/{settings.META_GRAPH_API_VERSION}/{path.lstrip('/')}"
+    try:
+        async with httpx.AsyncClient(timeout=20) as client:
+            response = await client.post(
+                url,
+                headers={"Authorization": f"Bearer {token}"},
+                data=payload,
+            )
+    except httpx.HTTPError as exc:
+        raise ValidationError("Meta publishing is unavailable; try again later") from exc
+    if not response.is_success:
+        raise ValidationError(
+            "Meta rejected the post. Check the connected account's publishing permissions and content."
+        )
+    try:
+        result = response.json()
+    except ValueError as exc:
+        raise ValidationError("Meta returned an invalid publishing response") from exc
+    if not isinstance(result, dict) or result.get("error"):
+        raise ValidationError("Meta returned an error while publishing")
+    return result
 
 
 async def assign_inbox_conversation(

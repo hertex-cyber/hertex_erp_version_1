@@ -1,3 +1,4 @@
+import asyncio
 from datetime import datetime, timedelta, timezone
 from uuid import UUID, uuid4
 
@@ -123,6 +124,54 @@ async def test_round_robin_routing_is_atomic_and_audited(client, auth):
     assert activity.status_code == 200, activity.text
     items = activity.json()["items"]
     assert any(item["subject"] == "First response SLA" for item in items)
+
+
+@pytest.mark.asyncio
+async def test_concurrent_round_robin_assignments_keep_fair_cursor(client, auth):
+    tenant_id, _admin_id = await _admin_context()
+    first_user = await _make_teammate(tenant_id)
+    second_user = await _make_teammate(tenant_id)
+    marker = uuid4().hex[:10]
+    pool = await _create_pool(
+        client,
+        auth,
+        code=f"concurrent-rr-{marker}",
+        name="Concurrent Round Robin",
+        strategy="round_robin",
+        criteria={"utm_campaign": marker},
+        priority=50,
+    )
+    await _add_member(client, auth, pool["id"], first_user, capacity=20)
+    await _add_member(client, auth, pool["id"], second_user, capacity=20)
+
+    async def create_lead(index: int):
+        return await client.post(
+            "/api/v1/crm/intake/leads",
+            headers=auth,
+            json={
+                "version": "1.0",
+                "provider": "website",
+                "source": "website",
+                "utm_campaign": marker,
+                "name": f"Concurrent RR Lead {index}",
+                "email": f"concurrent-{marker}-{index}@example.com",
+                "phone": f"9199{index:08d}",
+            },
+        )
+
+    responses = await asyncio.gather(*(create_lead(index) for index in range(6)))
+    assert all(response.status_code == 201 for response in responses)
+    owners = [response.json()["lead"]["owner_id"] for response in responses]
+    assert len(set(owners)) == 2
+    assert owners.count(str(first_user)) == 3
+    assert owners.count(str(second_user)) == 3
+
+    async with AsyncSessionLocal() as db:
+        stored_pool = await db.scalar(
+            select(RoutingPool).where(RoutingPool.id == UUID(pool["id"]))
+        )
+        assert stored_pool is not None
+        assert stored_pool.cursor == 0
 
 
 @pytest.mark.asyncio

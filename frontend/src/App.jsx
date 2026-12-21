@@ -35,6 +35,12 @@ const WorkQueuePage = lazy(() => import('./pages/resources/crm').then((module) =
 const DuplicatesPage = lazy(() => import('./pages/resources/crm').then((module) => ({ default: module.DuplicatesPage })))
 const ConsentLedgerPage = lazy(() => import('./pages/resources/crm').then((module) => ({ default: module.ConsentLedgerPage })))
 const CrmReportsPage = lazy(() => import('./pages/resources/crm').then((module) => ({ default: module.CrmReportsPage })))
+const AttributionPage = lazy(() => import('./pages/resources/crm').then((module) => ({ default: module.AttributionPage })))
+const CrmOperationsPage = lazy(() => import('./pages/resources/crm').then((module) => ({ default: module.CrmOperationsPage })))
+const RoutingPoolsPage = lazy(() => import('./pages/resources/crm').then((module) => ({ default: module.RoutingPoolsPage })))
+const ForecastPage = lazy(() => import('./pages/resources/crm').then((module) => ({ default: module.ForecastPage })))
+const QualificationPage = lazy(() => import('./pages/resources/crm').then((module) => ({ default: module.QualificationPage })))
+const LifecycleStagesPage = lazy(() => import('./pages/resources/crm').then((module) => ({ default: module.LifecycleStagesPage })))
 const TerritoriesPage = lazy(() => import('./pages/resources/crm').then((module) => ({ default: module.TerritoriesPage })))
 const QuotasPage = lazy(() => import('./pages/resources/crm').then((module) => ({ default: module.QuotasPage })))
 const CommissionRulesPage = lazy(() => import('./pages/resources/crm').then((module) => ({ default: module.CommissionRulesPage })))
@@ -271,6 +277,12 @@ export default function App() {
           <Route path="/crm/duplicates" element={<Page><DuplicatesPage /></Page>} />
           <Route path="/crm/consent" element={<Page><ConsentLedgerPage /></Page>} />
           <Route path="/crm/reports" element={<Page><CrmReportsPage /></Page>} />
+          <Route path="/crm/attribution" element={<Page><AttributionPage /></Page>} />
+          <Route path="/crm/operations" element={<Page><CrmOperationsPage /></Page>} />
+          <Route path="/crm/routing" element={<Page><RoutingPoolsPage /></Page>} />
+          <Route path="/crm/forecast" element={<Page><ForecastPage /></Page>} />
+          <Route path="/crm/qualification" element={<Page><QualificationPage /></Page>} />
+          <Route path="/crm/lifecycle" element={<Page><LifecycleStagesPage /></Page>} />
           <Route path="/crm/territories" element={<Page><TerritoriesPage /></Page>} />
           <Route path="/crm/quotas" element={<Page><QuotasPage /></Page>} />
           <Route path="/crm/commission-rules" element={<Page><CommissionRulesPage /></Page>} />

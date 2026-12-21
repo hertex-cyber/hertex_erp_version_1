@@ -10,6 +10,7 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     Integer,
+    LargeBinary,
     Numeric,
     String,
     Text,
@@ -699,7 +700,20 @@ class SocialAccount(TenantBaseModel):
     external_account_id: Mapped[str] = mapped_column(String(160), nullable=False, index=True)
     display_name: Mapped[Optional[str]] = mapped_column(String(160), nullable=True)
     token_ref: Mapped[Optional[str]] = mapped_column(String(160), nullable=True)
+    access_token_ciphertext: Mapped[Optional[bytes]] = mapped_column(LargeBinary, nullable=True)
+    access_token_nonce: Mapped[Optional[bytes]] = mapped_column(LargeBinary, nullable=True)
+    access_token_key_version: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    token_expires_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    provider_metadata: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
     last_sync_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    @property
+    def connected(self) -> bool:
+        return bool(
+            self.access_token_ciphertext
+            and self.access_token_nonce
+            and self.access_token_key_version
+        )
 
 
 class SocialMessage(TenantBaseModel):

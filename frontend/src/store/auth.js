@@ -124,6 +124,11 @@ export const useAuth = create((set, get) => ({
     set({ ...emptySession, loading: false })
   },
 
+  expireSession: () => {
+    clearTokens()
+    set({ ...emptySession, loading: false })
+  },
+
   can: (code) => {
     if (!code) return true
     const { isSuperuser, permissions, user } = get()

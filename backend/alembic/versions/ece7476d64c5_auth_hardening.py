@@ -5,16 +5,16 @@ Revises: 9c41b7f3d2a8
 Create Date: 2026-11-17 19:44:51.337675
 
 """
-from typing import Sequence, Union
+from collections.abc import Sequence
 
-from alembic import op
 import sqlalchemy as sa
 
+from alembic import op
 
 revision: str = 'ece7476d64c5'
-down_revision: Union[str, None] = '9c41b7f3d2a8'
-branch_labels: Union[str, Sequence[str], None] = None
-depends_on: Union[str, Sequence[str], None] = None
+down_revision: str | None = '9c41b7f3d2a8'
+branch_labels: str | Sequence[str] | None = None
+depends_on: str | Sequence[str] | None = None
 
 
 def upgrade() -> None:
@@ -67,10 +67,12 @@ def upgrade() -> None:
     op.add_column('users', sa.Column('locked_until', sa.DateTime(timezone=True), nullable=True))
     op.add_column('users', sa.Column('password_changed_at', sa.DateTime(timezone=True), nullable=True))
     op.add_column('users', sa.Column('password_history', sa.JSON(), nullable=False, server_default=sa.text("'[]'")))
-    op.alter_column('users', 'mfa_enabled', server_default=None)
-    op.alter_column('users', 'mfa_last_step', server_default=None)
-    op.alter_column('users', 'failed_login_count', server_default=None)
-    op.alter_column('users', 'password_history', server_default=None)
+    bind = op.get_bind()
+    if bind.dialect.name != "sqlite":
+        op.alter_column('users', 'mfa_enabled', server_default=None)
+        op.alter_column('users', 'mfa_last_step', server_default=None)
+        op.alter_column('users', 'failed_login_count', server_default=None)
+        op.alter_column('users', 'password_history', server_default=None)
     # ### end Alembic commands ###
 
 

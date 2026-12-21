@@ -28,9 +28,11 @@ class WhatsAppCloudAdapter:
 
     channel = "whatsapp"
 
-    def __init__(self) -> None:
-        self.token = settings.WHATSAPP_TOKEN
-        self.phone_number_id = settings.WHATSAPP_PHONE_NUMBER_ID
+    def __init__(
+        self, *, token: str | None = None, phone_number_id: str | None = None
+    ) -> None:
+        self.token = token or settings.WHATSAPP_TOKEN
+        self.phone_number_id = phone_number_id or settings.WHATSAPP_PHONE_NUMBER_ID
         self.api_base = settings.WHATSAPP_API_BASE.rstrip("/")
         self.api_version = settings.WHATSAPP_API_VERSION
 
@@ -95,10 +97,10 @@ class WhatsAppCloudAdapter:
 class MetaLeadAdapter:
     channel = "meta_lead_ads"
 
-    def __init__(self) -> None:
-        self.token = settings.META_ACCESS_TOKEN or settings.WHATSAPP_TOKEN
-        self.api_base = settings.WHATSAPP_API_BASE.rstrip("/")
-        self.api_version = settings.WHATSAPP_API_VERSION
+    def __init__(self, *, token: str | None = None) -> None:
+        self.token = token or settings.META_ACCESS_TOKEN or settings.WHATSAPP_TOKEN
+        self.api_base = "https://graph.facebook.com"
+        self.api_version = settings.META_GRAPH_API_VERSION
 
     @property
     def configured(self) -> bool:
@@ -111,7 +113,9 @@ class MetaLeadAdapter:
         try:
             async with httpx.AsyncClient(timeout=15) as client:
                 response = await client.get(
-                    url, params={"access_token": self.token, "fields": "field_data,created_time"}
+                    url,
+                    headers={"Authorization": f"Bearer {self.token}"},
+                    params={"fields": "field_data,created_time"},
                 )
         except httpx.HTTPError as exc:
             logger.warning("Meta lead fetch failed: %s", exc)

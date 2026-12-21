@@ -36,8 +36,14 @@ class Settings(BaseSettings):
     WHATSAPP_VERIFY_TOKEN: str | None = None
     WHATSAPP_API_BASE: str = "https://graph.facebook.com"
     WHATSAPP_API_VERSION: str = "v23.0"
+    META_APP_ID: str | None = None
     META_APP_SECRET: str | None = None
+    META_OAUTH_REDIRECT_URI: str | None = None
+    META_OAUTH_CONFIG_ID: str | None = None
+    META_GRAPH_API_VERSION: str = "v23.0"
+    META_WEBHOOK_VERIFY_TOKEN: str | None = None
     META_ACCESS_TOKEN: str | None = None
+    FRONTEND_BASE_URL: str = "http://127.0.0.1:5173"
     MARKETING_WEBHOOK_SECRET: str | None = None
     RAZORPAY_KEY_ID: str | None = None
     RAZORPAY_KEY_SECRET: str | None = None

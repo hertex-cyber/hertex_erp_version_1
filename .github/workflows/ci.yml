@@ -71,6 +71,18 @@ jobs:
         working-directory: backend
         run: |
           alembic upgrade head
+      - name: CRM migration rehearsal
+        working-directory: backend
+        env:
+          DATABASE_URL: postgresql+asyncpg://hertex:hertex_dev_password@localhost:5432/hertex_crm_replay
+        run: |
+          PGPASSWORD=hertex_dev_password dropdb --if-exists -h localhost -U hertex hertex_crm_replay
+          PGPASSWORD=hertex_dev_password createdb -h localhost -U hertex hertex_crm_replay
+          python scripts/check_crm_migrations.py --postgres-replay
+          PGPASSWORD=hertex_dev_password dropdb --if-exists -h localhost -U hertex hertex_crm_replay
+      - name: Seed replay
+        working-directory: backend
+        run: |
           python -m app.db.seed
           python -m app.db.seed
       - name: Celery sweep wiring
@@ -178,6 +190,14 @@ jobs:
           else:
               raise SystemExit("API did not become healthy")
           PY
+      - name: CRM burst smoke
+        working-directory: backend
+        run: |
+          TOKEN=$(curl -sS -X POST http://127.0.0.1:8000/api/v1/auth/login \
+              -H 'Content-Type: application/json' \
+              -d '{"email":"admin@hertex.dev","password":"Admin@12345"}' \
+              | python -c 'import json,sys; print(json.load(sys.stdin)["access_token"])')
+          python scripts/load_crm_smoke.py --token "$TOKEN" --count 20
       - uses: actions/setup-node@v4
         with:
           node-version: "20"

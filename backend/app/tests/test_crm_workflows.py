@@ -240,8 +240,8 @@ async def test_social_post_requires_approval_before_publish(client, auth):
     published = await client.post(
         f"/api/v1/crm/social/posts/{post_id}/publish", headers=auth
     )
-    assert published.status_code == 200, published.text
-    assert published.json()["status"] == "published"
+    assert published.status_code == 422, published.text
+    assert "Connect this social account" in published.json()["detail"]
 
 
 @pytest.mark.asyncio

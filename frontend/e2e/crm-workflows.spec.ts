@@ -22,6 +22,12 @@ const ROUTES = [
   ['/crm/journeys', 'Customer journeys'],
   ['/crm/journey-enrollments', 'Journey enrollments'],
   ['/crm/email-events', 'Email events'],
+  ['/crm/attribution', 'Campaign attribution & ROI'],
+  ['/crm/operations', 'CRM operations health'],
+  ['/crm/routing', 'Routing pools'],
+  ['/crm/forecast', 'Sales forecast'],
+  ['/crm/qualification', 'Lead qualification'],
+  ['/crm/lifecycle', 'Lifecycle stages'],
 ]
 
 test('CRM workflow screens open instead of falling through to 404', async ({ page }) => {

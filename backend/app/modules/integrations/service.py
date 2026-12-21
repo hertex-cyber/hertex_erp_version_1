@@ -12,7 +12,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.correlation import get_correlation_id
+from app.core.crypto import SecretDecryptionError, decrypt
 from app.core.exceptions import ForbiddenError
+from app.modules.crm.models import SocialAccount
 from app.modules.integrations.adapters import DeliveryResult, WhatsAppCloudAdapter
 from app.modules.integrations.models import ChannelBinding, ChannelMessage, WebhookEvent
 
@@ -197,7 +199,36 @@ async def send_message(
     await db.flush()
 
     if channel == "whatsapp":
-        result: DeliveryResult = await WhatsAppCloudAdapter().send(
+        connected_account = None
+        if tenant_id is not None:
+            connected_account = await db.scalar(
+                select(SocialAccount)
+                .where(
+                    SocialAccount.tenant_id == tenant_id,
+                    SocialAccount.channel == "whatsapp",
+                    SocialAccount.is_active.is_(True),
+                    SocialAccount.access_token_ciphertext.is_not(None),
+                )
+                .order_by(SocialAccount.created_at.asc())
+            )
+        token = None
+        phone_number_id = None
+        if connected_account is not None:
+            try:
+                token = decrypt(
+                    connected_account.access_token_ciphertext or b"",
+                    connected_account.access_token_nonce or b"",
+                    connected_account.access_token_key_version or 0,
+                )
+            except SecretDecryptionError as exc:
+                raise ForbiddenError("WhatsApp connection is unreadable; reconnect the account") from exc
+            if connected_account.token_expires_at and connected_account.token_expires_at <= datetime.now(timezone.utc):
+                raise ForbiddenError("WhatsApp connection expired; reconnect the account")
+            phone_number_id = connected_account.external_account_id
+        result: DeliveryResult = await WhatsAppCloudAdapter(
+            token=token,
+            phone_number_id=phone_number_id,
+        ).send(
             to=to, body=body, template=template
         )
         message.status = result.status

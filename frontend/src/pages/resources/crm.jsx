@@ -657,49 +657,189 @@ export function CallAssessmentsPage() {
 }
 
 export function SocialAccountsPage() {
+  const can = useAuth((state) => state.can)
+  const [accounts, setAccounts] = useState([])
+  const [loading, setLoading] = useState(true)
+  const [connecting, setConnecting] = useState(false)
+  const [error, setError] = useState('')
+
+  const refresh = async () => {
+    setLoading(true)
+    setError('')
+    try {
+      const { data } = await api.get('/crm/social/accounts', { params: { page: 1, size: 100 } })
+      setAccounts(data.items ?? data)
+    } catch (requestError) {
+      setError(apiErrorMessage(requestError, 'Could not load connected social accounts.'))
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  useEffect(() => {
+    refresh()
+    const params = new URLSearchParams(window.location.search)
+    const status = params.get('connection')
+    if (status) {
+      if (status === 'success') {
+        toast.success('Meta account connected', `${params.get('accounts') ?? 'Your'} social account(s) are ready in CRM.`)
+      } else if (status === 'success_with_warning') {
+        const warnings = new Set((params.get('warnings') ?? '').split(','))
+        const details = []
+        if (warnings.has('whatsapp_unavailable')) {
+          details.push('WhatsApp assets were not available; check WhatsApp Business permissions in the Meta app.')
+        }
+        if (warnings.has('webhook_subscription')) {
+          details.push('Some webhook subscriptions were rejected; check the Meta app webhook fields and permissions.')
+        }
+        toast.error(
+          'Meta connected with limited access',
+          details.join(' '),
+        )
+      } else if (status === 'no_assets') {
+        toast.error('No eligible accounts found', 'Authorize a Facebook Page, linked Instagram professional account or WhatsApp Business phone number and try again.')
+      } else if (status === 'already_connected') {
+        toast.error('Account belongs to another workspace', 'Disconnect it from its current workspace before connecting it here.')
+      } else if (status === 'cancelled') {
+        toast.info('Connection cancelled', 'No social accounts were changed.')
+      } else {
+        toast.error('Could not connect Meta', 'Check the Meta app configuration and permissions, then try again.')
+      }
+      params.delete('connection')
+      params.delete('accounts')
+      params.delete('warnings')
+      window.history.replaceState(null, '', `${window.location.pathname}${params.size ? `?${params}` : ''}`)
+    }
+  }, [])
+
+  const connectMeta = async () => {
+    setConnecting(true)
+    try {
+      const { data } = await api.get('/integrations/social/meta/connect')
+      window.location.assign(data.authorization_url)
+    } catch (requestError) {
+      toast.error('Meta connection unavailable', apiErrorMessage(requestError))
+      setConnecting(false)
+    }
+  }
+
+  const disconnect = async (account) => {
+    try {
+      await api.post(`/integrations/social/meta/accounts/${account.id}/disconnect`)
+      toast.success('Account disconnected', `${account.display_name || account.channel} is no longer connected.`)
+      await refresh()
+    } catch (requestError) {
+      toast.error('Could not disconnect account', apiErrorMessage(requestError))
+    }
+  }
+
   return (
-    <ResourcePage
-      eyebrow="Relationships"
-      title="Social accounts"
-      description="Connected social channels used for publishing and conversation sync."
-      endpoint="/crm/social/accounts"
-      permission="crm.socialaccount"
-      createLabel="Connect account"
-      searchPlaceholder="Search social accounts…"
-      emptyIcon={Send}
-      emptyTitle="No social accounts connected"
-      columns={[
-        { key: 'display_name', label: 'Account', render: (row) => <Primary title={row.display_name || row.external_account_id} subtitle={row.channel} /> },
-        { key: 'channel', label: 'Channel', render: (row) => <TypeBadge value={row.channel} /> },
-        { key: 'external_account_id', label: 'External ID' },
-        { key: 'is_active', label: 'Status', render: (row) => <Status value={row.is_active ? 'active' : 'inactive'} /> },
-      ]}
-      fields={[
-        { name: 'channel', label: 'Channel', required: true, default: 'instagram' },
-        { name: 'external_account_id', label: 'External account ID', required: true },
-        { name: 'display_name', label: 'Display name' },
-        { name: 'token_ref', label: 'Token reference' },
-      ]}
-    />
+    <div className="space-y-5">
+      <PageHeader
+        eyebrow="Relationships"
+        title="Social accounts"
+        description="Authorize Meta assets securely for lead capture, inbox sync and approved publishing."
+        actions={
+          <>
+            <button type="button" className="btn-secondary" onClick={refresh} disabled={loading}>
+              <RefreshCw size={15} className={loading ? 'animate-spin' : ''} /> Refresh
+            </button>
+            {can('crm.socialaccount.create') && (
+              <button type="button" className="btn-primary" onClick={connectMeta} disabled={connecting}>
+                {connecting ? <Spinner className="h-4 w-4" /> : <Send size={15} />}
+                Connect Meta account
+              </button>
+            )}
+          </>
+        }
+      />
+      {error ? (
+        <div className="card p-6 text-sm font-semibold text-rose-600">{error}</div>
+      ) : loading ? (
+        <LoadingBlock label="Loading connected accounts…" />
+      ) : accounts.length ? (
+        <SectionCard title="Connected channels" description="Tokens are encrypted by the backend and never shown here.">
+          <div className="divide-y divide-line/70">
+            {accounts.map((account) => (
+              <div key={account.id} className="flex flex-wrap items-center justify-between gap-3 py-4 first:pt-0 last:pb-0">
+                <div>
+                  <Primary
+                    title={account.display_name || account.external_account_id}
+                    subtitle={`${account.channel} · ${account.external_account_id}`}
+                  />
+                </div>
+                <div className="flex items-center gap-3">
+                  <Status value={account.connected && account.is_active ? 'connected' : 'disconnected'} />
+                  {can('crm.socialaccount.update') && account.connected && (
+                    <button type="button" className="btn-secondary" onClick={() => disconnect(account)}>
+                      Disconnect
+                    </button>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        </SectionCard>
+      ) : (
+        <EmptyState
+          icon={Send}
+          title="No social accounts connected"
+          description="Connect through Meta to authorize eligible Facebook Pages, linked Instagram professional accounts and WhatsApp Business phone numbers."
+        />
+      )}
+      <p className="text-xs leading-relaxed text-muted">
+        Meta may require app review and approved permissions for lead forms, messages and publishing. WhatsApp assets appear only when the Meta app has WhatsApp Business access.
+      </p>
+    </div>
   )
 }
 
 export function SocialPostsPage() {
   const can = useAuth((state) => state.can)
+  const [accounts, setAccounts] = useState([])
+
+  useEffect(() => {
+    api.get('/crm/social/accounts', { params: { page: 1, size: 100 } })
+      .then(({ data }) => setAccounts((data.items ?? data).filter((account) => account.connected && account.is_active)))
+      .catch((requestError) => toast.error('Could not load social accounts', apiErrorMessage(requestError)))
+  }, [])
+
   return (
     <ResourcePage
       eyebrow="Relationships"
       title="Social publishing"
-      description="Draft, approve and publish social posts without bypassing human review."
+      description="Create drafts, approve them, then publish through an authorized Meta account."
       endpoint="/crm/social/posts"
       permission="crm.socialpost"
+      createLabel="Create draft"
+      canCreate={accounts.length > 0}
       searchPlaceholder="Search social posts…"
       emptyIcon={Send}
       emptyTitle="No social posts yet"
-      canCreate={false}
       canEdit={false}
       canDelete={false}
-      fields={[]}
+      fields={[
+        {
+          name: 'account_id',
+          label: 'Connected account',
+          type: 'select',
+          options: accounts.map((account) => ({
+            value: account.id,
+            label: `${account.display_name || account.channel} · ${account.channel}`,
+          })),
+          required: true,
+        },
+        { name: 'body', label: 'Post text', type: 'textarea', required: true, colSpan: 2 },
+        {
+          name: 'media_refs',
+          label: 'Media URLs (JSON list)',
+          type: 'json',
+          default: '[]',
+          placeholder: '["https://public.example/image.jpg"]',
+          colSpan: 2,
+          help: 'Instagram needs one publicly accessible HTTPS image URL. Facebook currently supports text-only posts.',
+        },
+      ]}
       filters={[{ name: 'status', label: 'All statuses', options: ['draft', 'pending_approval', 'approved', 'published', 'failed'] }]}
       columns={[
         { key: 'body', label: 'Post', render: (row) => <Primary title={row.body} subtitle={row.scheduled_at ? `Scheduled ${dateLabel(row.scheduled_at)}` : 'No schedule'} /> },
@@ -1373,6 +1513,147 @@ export function ConsentLedgerPage() {
   )
 }
 
+export function CrmOperationsPage() {
+  const [health, setHealth] = useState(null)
+  const [error, setError] = useState(null)
+
+  useEffect(() => {
+    let active = true
+    api.get('/crm/operations/health')
+      .then((response) => {
+        if (active) setHealth(response.data)
+      })
+      .catch((requestError) => {
+        if (active) setError(apiErrorMessage(requestError, 'Unable to load CRM operations health.'))
+      })
+    return () => {
+      active = false
+    }
+  }, [])
+
+  const metrics = health ? [
+    ['Unassigned leads', health.unassigned_leads],
+    ['Overdue activities', health.overdue_activities],
+    ['Support SLA breaches', health.support_sla_breaches],
+    ['Failed campaign recipients', health.failed_campaign_recipients],
+    ['CRM dead letters', health.crm_dead_letter_events],
+    ['Payout failures', health.payout_failures],
+  ] : []
+
+  return (
+    <>
+      <PageHeader eyebrow="Revenue operations" title="CRM operations health" description="Tenant-scoped queues and failure signals requiring operational attention." />
+      {error ? (
+        <div className="card p-6 text-sm font-semibold text-rose-600">{error}</div>
+      ) : !health ? (
+        <LoadingBlock label="Loading operational health…" />
+      ) : (
+        <div className="space-y-5">
+          <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+            {metrics.map(([label, value]) => (
+              <KpiCard key={label} label={label} value={num(value, 0)} icon={value > 0 ? ShieldCheck : CheckCircle2} tone={value > 0 ? 'rose' : 'gold'} />
+            ))}
+          </div>
+          <SectionCard title="Active alerts" description={dateTimeLabel(health.generated_at)}>
+            {!health.alerts?.length ? (
+              <div className="p-5 text-sm font-semibold text-emerald-600">No active operational alerts.</div>
+            ) : (
+              <div className="space-y-2 p-5">
+                {health.alerts.map((alert) => (
+                  <div key={alert.code} className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm font-semibold text-rose-700">
+                    {alert.code}: {alert.count}
+                  </div>
+                ))}
+              </div>
+            )}
+          </SectionCard>
+        </div>
+      )}
+    </>
+  )
+}
+
+export function AttributionPage() {
+  const [model, setModel] = useState('linear')
+  const [report, setReport] = useState(null)
+  const [error, setError] = useState(null)
+
+  useEffect(() => {
+    let active = true
+    setError(null)
+    api.get('/crm/attribution/report', { params: { model } })
+      .then((response) => {
+        if (active) setReport(response.data)
+      })
+      .catch((requestError) => {
+        if (active) setError(apiErrorMessage(requestError, 'Unable to load attribution.'))
+      })
+    return () => {
+      active = false
+    }
+  }, [model])
+
+  const rows = report?.campaigns ?? []
+  return (
+    <>
+      <PageHeader eyebrow="Revenue operations" title="Campaign attribution & ROI" description="Compare deterministic attribution models against recorded campaign spend and financial conversions." />
+      <div className="mb-5 flex items-center gap-3">
+        <label className="text-sm font-semibold text-muted" htmlFor="attribution-model">Attribution model</label>
+        <select id="attribution-model" className="input max-w-[220px]" value={model} onChange={(event) => setModel(event.target.value)}>
+          <option value="first_touch">First touch</option>
+          <option value="last_touch">Last touch</option>
+          <option value="linear">Linear</option>
+          <option value="position_based">Position based</option>
+          <option value="time_decay">Time decay</option>
+        </select>
+      </div>
+      {error ? (
+        <div className="card p-6 text-sm font-semibold text-rose-600">{error}</div>
+      ) : !report ? (
+        <LoadingBlock label="Loading attribution…" />
+      ) : (
+        <div className="space-y-5">
+          <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+            <KpiCard label="Campaign spend" value={num(report.total_spend ?? 0, 2)} icon={Wallet} />
+            <KpiCard label="Attributed revenue" value={num(report.attributed_revenue ?? 0, 2)} icon={Handshake} tone="sky" />
+            <KpiCard label="ROAS" value={report.roas == null ? '—' : num(report.roas, 2)} icon={BarChart3} tone="gold" />
+            <KpiCard label="CAC" value={report.cac == null ? '—' : num(report.cac, 2)} icon={Target} tone="rose" />
+          </div>
+          <SectionCard title="Campaign performance" description={`${report.model_version} · ${report.traceable_touchpoints ?? 0} traceable touchpoints`}>
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[720px] border-collapse text-sm">
+                <thead className="border-b border-line bg-surface-2/70">
+                  <tr>
+                    <th className="th">Campaign</th>
+                    <th className="th text-right">Spend</th>
+                    <th className="th text-right">Attributed revenue</th>
+                    <th className="th text-right">ROAS</th>
+                    <th className="th text-right">ROI</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {rows.map((row) => (
+                    <tr key={row.campaign} className="border-b border-line/70 last:border-0">
+                      <td className="td"><Primary title={row.campaign} /></td>
+                      <td className="td text-right"><Money value={row.spend} /></td>
+                      <td className="td text-right"><Money value={row.attributed_revenue} /></td>
+                      <td className="td text-right">{row.roas == null ? '—' : num(row.roas, 2)}</td>
+                      <td className="td text-right">{row.roi == null ? '—' : pct(row.roi * 100)}</td>
+                    </tr>
+                  ))}
+                  {!rows.length && (
+                    <tr><td className="td py-8 text-center text-sm text-muted" colSpan={5}>No campaign spend or attribution data yet.</td></tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </SectionCard>
+        </div>
+      )}
+    </>
+  )
+}
+
 export function CrmReportsPage() {
   const [reports, setReports] = useState(null)
   const [error, setError] = useState(null)
@@ -1547,6 +1828,260 @@ export function CrmReportsPage() {
             </div>
           </SectionCard>
         </div>
+      )}
+    </>
+  )
+}
+
+export function LifecycleStagesPage() {
+  return (
+    <ResourcePage
+      eyebrow="Customer success"
+      title="Lifecycle stages"
+      description="Tenant-configurable onboarding, active, growth, renewal, at-risk, dormant and churn stages."
+      endpoint="/crm/lifecycle-stages"
+      permission="crm.lifecycle"
+      createLabel="New lifecycle stage"
+      searchPlaceholder="Search lifecycle stages…"
+      emptyIcon={Workflow}
+      emptyTitle="No lifecycle stages configured"
+      columns={[
+        { key: 'name', label: 'Stage', render: (row) => <Primary title={row.name} subtitle={row.code} /> },
+        { key: 'sequence', label: 'Sequence', align: 'right' },
+        { key: 'category', label: 'Category' },
+        { key: 'is_terminal', label: 'Terminal', render: (row) => <Status value={row.is_terminal ? 'yes' : 'no'} /> },
+        { key: 'is_active', label: 'Status', render: (row) => <Status value={row.is_active ? 'active' : 'inactive'} /> },
+      ]}
+      fields={[
+        { name: 'name', label: 'Stage name', required: true },
+        { name: 'code', label: 'Stage code', required: true },
+        { name: 'category', label: 'Category', required: true, default: 'active' },
+        { name: 'sequence', label: 'Sequence', type: 'number', default: 10 },
+        { name: 'is_terminal', label: 'Terminal stage', type: 'boolean', default: false },
+        { name: 'description', label: 'Description', type: 'textarea', colSpan: 2 },
+      ]}
+    />
+  )
+}
+
+export function ForecastPage() {
+  const today = new Date()
+  const periodStart = new Date(today.getFullYear(), today.getMonth(), 1).toISOString().slice(0, 10)
+  const periodEnd = new Date(today.getFullYear(), today.getMonth() + 1, 0).toISOString().slice(0, 10)
+  const [report, setReport] = useState(null)
+  const [accuracy, setAccuracy] = useState(null)
+  const [error, setError] = useState(null)
+
+  useEffect(() => {
+    let active = true
+    Promise.all([
+      api.get('/crm/forecast', { params: { period_start: periodStart, period_end: periodEnd } }),
+      api.get('/crm/forecast/accuracy', { params: { period_start: periodStart, period_end: periodEnd } }),
+    ])
+      .then(([forecastResponse, accuracyResponse]) => {
+        if (!active) return
+        setReport(forecastResponse.data)
+        setAccuracy(accuracyResponse.data)
+      })
+      .catch((requestError) => {
+        if (active) setError(apiErrorMessage(requestError, 'Unable to load forecast.'))
+      })
+    return () => {
+      active = false
+    }
+  }, [])
+
+  return (
+    <>
+      <PageHeader eyebrow="Revenue operations" title="Sales forecast" description="Explainable weighted pipeline, commit forecast and Finance-backed actual accuracy." />
+      {error ? <div className="card p-6 text-sm font-semibold text-rose-600">{error}</div> : !report ? <LoadingBlock label="Loading forecast…" /> : (
+        <div className="space-y-5">
+          <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+            <KpiCard label="Weighted pipeline" value={num(report.weighted_pipeline ?? 0, 2)} icon={Target} />
+            <KpiCard label="Commit" value={num(report.commit_forecast ?? 0, 2)} icon={Handshake} tone="sky" />
+            <KpiCard label="Closed actual" value={num(report.closed_actual ?? 0, 2)} icon={Wallet} tone="gold" />
+            <KpiCard label="Forecast accuracy" value={accuracy?.accuracy_pct == null ? '—' : pct(accuracy.accuracy_pct)} icon={BarChart3} tone="rose" />
+          </div>
+          <SectionCard title="Forecast categories" description="CRM estimates are separate from posted Finance/Sales actual revenue.">
+            <div className="grid gap-3 p-5 sm:grid-cols-3">
+              {['pipeline', 'best_case', 'commit', 'closed'].map((category) => (
+                <div key={category} className="rounded-xl border border-line p-4">
+                  <div className="text-xs font-semibold uppercase text-muted">{category.replace('_', ' ')}</div>
+                  <div className="mt-2 text-xl font-bold"><Money value={report[category] ?? 0} /></div>
+                </div>
+              ))}
+            </div>
+          </SectionCard>
+        </div>
+      )}
+    </>
+  )
+}
+
+export function QualificationPage() {
+  const [dataset, setDataset] = useState(null)
+  const [models, setModels] = useState([])
+  const [recommendations, setRecommendations] = useState([])
+  const [error, setError] = useState(null)
+
+  const refresh = async () => {
+    setError(null)
+    try {
+      const [datasetResponse, modelsResponse, recommendationsResponse] = await Promise.all([
+        api.get('/crm/qualification/dataset'),
+        api.get('/crm/qualification/models'),
+        api.get('/crm/qualification/recommendations'),
+      ])
+      setDataset(datasetResponse.data)
+      setModels(modelsResponse.data)
+      setRecommendations(recommendationsResponse.data)
+    } catch (requestError) {
+      setError(apiErrorMessage(requestError, 'Unable to load qualification governance.'))
+    }
+  }
+
+  useEffect(() => {
+    refresh()
+  }, [])
+
+  return (
+    <>
+      <PageHeader eyebrow="AI operations" title="Lead qualification" description="Explain deterministic scoring, predictive model governance and human recommendation reviews." />
+      {error ? <div className="card p-6 text-sm font-semibold text-rose-600">{error}</div> : !dataset ? <LoadingBlock label="Loading qualification…" /> : (
+        <div className="space-y-5">
+          <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+            <KpiCard label="Labelled leads" value={dataset.data_quality?.labelled_samples ?? 0} icon={Target} />
+            <KpiCard label="Data sufficient" value={dataset.data_quality?.sufficient ? 'Yes' : 'No'} icon={ShieldCheck} tone="gold" />
+            <KpiCard label="Models" value={models.length} icon={Sparkles} tone="sky" />
+            <KpiCard label="Review queue" value={recommendations.filter((item) => item.status === 'proposed').length} icon={ListChecks} tone="rose" />
+          </div>
+          <SectionCard title="Model and recommendation governance" description="Only approved models may replace the deterministic rule-v1 fallback.">
+            <div className="grid gap-3 p-5 sm:grid-cols-2">
+              {models.map((model) => (
+                <div key={model.id} className="rounded-xl border border-line p-4">
+                  <Primary title={model.name} subtitle={model.version} />
+                  <div className="mt-3"><Status value={model.status} /></div>
+                </div>
+              ))}
+              {!models.length && <div className="text-sm text-muted">No predictive models have been trained.</div>}
+            </div>
+          </SectionCard>
+        </div>
+      )}
+    </>
+  )
+}
+
+export function RoutingPoolsPage() {
+  const [pools, setPools] = useState([])
+  const [workload, setWorkload] = useState(null)
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState(null)
+  const [creating, setCreating] = useState(false)
+  const [form, setForm] = useState({
+    name: '',
+    code: '',
+    strategy: 'round_robin',
+    priority: 0,
+    sla_minutes: 60,
+    first_response_minutes: 30,
+    unassigned_escalation_minutes: 30,
+    criteria: '{}',
+  })
+
+  const refresh = async () => {
+    setLoading(true)
+    setError(null)
+    try {
+      const [poolsResponse, workloadResponse] = await Promise.all([
+        api.get('/crm/routing/pools'),
+        api.get('/crm/routing/workload'),
+      ])
+      setPools(poolsResponse.data)
+      setWorkload(workloadResponse.data)
+    } catch (requestError) {
+      setError(apiErrorMessage(requestError, 'Unable to load routing configuration.'))
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  useEffect(() => {
+    refresh()
+  }, [])
+
+  const createPool = async (event) => {
+    event.preventDefault()
+    try {
+      await api.post('/crm/routing/pools', {
+        ...form,
+        priority: Number(form.priority),
+        sla_minutes: Number(form.sla_minutes),
+        first_response_minutes: Number(form.first_response_minutes),
+        unassigned_escalation_minutes: Number(form.unassigned_escalation_minutes),
+        criteria: JSON.parse(form.criteria || '{}'),
+      })
+      toast.success('Routing pool created', 'The pool is ready for members and matching.')
+      setCreating(false)
+      setForm({ name: '', code: '', strategy: 'round_robin', priority: 0, sla_minutes: 60, first_response_minutes: 30, unassigned_escalation_minutes: 30, criteria: '{}' })
+      await refresh()
+    } catch (requestError) {
+      toast.error('Could not create routing pool', apiErrorMessage(requestError))
+    }
+  }
+
+  return (
+    <>
+      <PageHeader
+        eyebrow="Lead operations"
+        title="Routing pools"
+        description="Configure deterministic round-robin or least-loaded lead assignment, capacity and escalation."
+        actions={<button className="btn-primary" onClick={() => setCreating(true)}>New routing pool</button>}
+      />
+      {error ? <div className="card p-6 text-sm font-semibold text-rose-600">{error}</div> : loading ? <LoadingBlock label="Loading routing pools…" /> : (
+        <div className="space-y-5">
+          <div className="grid gap-4 sm:grid-cols-3">
+            <KpiCard label="Pool members" value={workload?.members?.length ?? 0} icon={MapIcon} />
+            <KpiCard label="Unassigned leads" value={workload?.unassigned_count ?? 0} icon={Target} tone="gold" />
+            <KpiCard label="Overdue first response" value={workload?.first_response_overdue_count ?? 0} icon={Clock3} tone="rose" />
+          </div>
+          <SectionCard title="Active pools" description="Pool priority is evaluated from highest priority to lowest.">
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[760px] border-collapse text-sm">
+                <thead className="border-b border-line bg-surface-2/70">
+                  <tr><th className="th">Pool</th><th className="th">Strategy</th><th className="th text-right">Cursor</th><th className="th text-right">Priority</th><th className="th text-right">Escalation</th><th className="th">Status</th></tr>
+                </thead>
+                <tbody>
+                  {pools.map((pool) => (
+                    <tr key={pool.id} className="border-b border-line/70 last:border-0">
+                      <td className="td"><Primary title={pool.name} subtitle={pool.code} /></td>
+                      <td className="td"><Status value={pool.strategy} /></td>
+                      <td className="td text-right">{pool.cursor}</td>
+                      <td className="td text-right">{pool.priority}</td>
+                      <td className="td text-right">{pool.unassigned_escalation_minutes}m</td>
+                      <td className="td"><Status value={pool.is_active ? 'active' : 'inactive'} /></td>
+                    </tr>
+                  ))}
+                  {!pools.length && <tr><td className="td py-8 text-center text-muted" colSpan={6}>No routing pools configured.</td></tr>}
+                </tbody>
+              </table>
+            </div>
+          </SectionCard>
+        </div>
+      )}
+      {creating && (
+        <Modal open={creating} title="New routing pool" onClose={() => setCreating(false)}>
+          <form className="grid gap-4 sm:grid-cols-2" onSubmit={createPool}>
+            <label className="field">Pool name<input className="input" required value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} /></label>
+            <label className="field">Code<input className="input" required value={form.code} onChange={(event) => setForm({ ...form, code: event.target.value })} /></label>
+            <label className="field">Strategy<select className="input" value={form.strategy} onChange={(event) => setForm({ ...form, strategy: event.target.value })}><option value="round_robin">Round robin</option><option value="least_loaded">Least loaded</option><option value="manual">Manual</option></select></label>
+            <label className="field">Priority<input className="input" type="number" value={form.priority} onChange={(event) => setForm({ ...form, priority: event.target.value })} /></label>
+            <label className="field">SLA minutes<input className="input" type="number" value={form.sla_minutes} onChange={(event) => setForm({ ...form, sla_minutes: event.target.value })} /></label>
+            <label className="field">First response minutes<input className="input" type="number" value={form.first_response_minutes} onChange={(event) => setForm({ ...form, first_response_minutes: event.target.value })} /></label>
+            <label className="field sm:col-span-2">Matching criteria JSON<textarea className="input min-h-24" value={form.criteria} onChange={(event) => setForm({ ...form, criteria: event.target.value })} /></label>
+            <div className="sm:col-span-2 flex justify-end gap-2"><button type="button" className="btn-secondary" onClick={() => setCreating(false)}>Cancel</button><button type="submit" className="btn-primary">Create pool</button></div>
+          </form>
+        </Modal>
       )}
     </>
   )

@@ -319,6 +319,15 @@ async def assign_lead(
     else:
         pool = await _matching_pool(db, tenant_id, _lead_route_context(lead))
         if pool is not None:
+            pool = await db.scalar(
+                select(RoutingPool)
+                .where(
+                    RoutingPool.tenant_id == tenant_id,
+                    RoutingPool.id == pool.id,
+                    RoutingPool.is_active.is_(True),
+                )
+                .with_for_update()
+            )
             fallback = await _fallback_user(db, tenant_id, pool)
             if pool.strategy == "manual":
                 target_owner = fallback.id if fallback is not None else None

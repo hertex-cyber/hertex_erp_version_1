@@ -579,6 +579,8 @@ class SocialAccountUpdate(ORMModel):
 class SocialAccountRead(SocialAccountBase):
     id: UUID
     last_sync_at: Optional[datetime] = None
+    token_expires_at: Optional[datetime] = None
+    connected: bool = False
     is_active: bool
     created_at: datetime
 

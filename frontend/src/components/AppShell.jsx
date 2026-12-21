@@ -258,7 +258,7 @@ export default function AppShell() {
   }, [])
 
   useEffect(() => {
-    const onLogout = () => window.location.assign('/login')
+    const onLogout = () => useAuth.getState().expireSession()
     window.addEventListener('hertex:logout', onLogout)
     return () => window.removeEventListener('hertex:logout', onLogout)
   }, [])
