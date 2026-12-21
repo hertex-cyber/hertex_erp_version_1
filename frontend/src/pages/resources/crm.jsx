@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Activity,
   ArrowDown,
@@ -11,6 +11,7 @@ import {
   CheckCircle2,
   Clock3,
   Contact as ContactIcon,
+  ExternalLink,
   Handshake,
   Inbox,
   Layers,
@@ -24,6 +25,7 @@ import {
   SlidersHorizontal,
   Sparkles,
   Target,
+  ThumbsUp,
   Wallet,
   Workflow,
   XCircle,
@@ -35,7 +37,7 @@ import { api, apiErrorMessage } from '../../lib/api'
 import { dateLabel, dateTimeLabel, num, pct } from '../../lib/format'
 import { useAuth } from '../../store/auth'
 import { toast } from '../../store/toast'
-import { EmptyState, KpiCard, LoadingBlock, Modal, PageHeader, SectionCard, Spinner } from '../../components/ui'
+import { Avatar, EmptyState, KpiCard, LoadingBlock, Modal, PageHeader, SectionCard, Spinner } from '../../components/ui'
 
 async function postAction(path, successTitle, successMessage, payload = {}) {
   try {
@@ -550,30 +552,415 @@ export function ActivitiesPage() {
 }
 
 export function InboxPage() {
+  const can = useAuth((state) => state.can)
+  const [threads, setThreads] = useState([])
+  const [selectedKey, setSelectedKey] = useState('')
+  const [channelFilter, setChannelFilter] = useState('all')
+  const [search, setSearch] = useState('')
+  const [cursors, setCursors] = useState({})
+  const [syncErrors, setSyncErrors] = useState([])
+  const [syncSummary, setSyncSummary] = useState(null)
+  const [loading, setLoading] = useState(true)
+  const [syncing, setSyncing] = useState(false)
+  const [replyBody, setReplyBody] = useState('')
+  const [sendingReply, setSendingReply] = useState(false)
+  const [error, setError] = useState('')
+  const selectedKeyRef = useRef('')
+  const chatScrollRef = useRef(null)
+  const stickToLatestRef = useRef(true)
+
+  const loadThreads = useCallback(async ({ showLoading = true } = {}) => {
+    if (showLoading) setLoading(true)
+    setError('')
+    try {
+      const { data } = await api.get('/crm/inbox/threads')
+      setThreads(data.items ?? [])
+      if (!selectedKeyRef.current && data.items?.length) {
+        selectedKeyRef.current = data.items[0].conversation_key
+        setSelectedKey(data.items[0].conversation_key)
+      }
+    } catch (requestError) {
+      setError(apiErrorMessage(requestError))
+    } finally {
+      if (showLoading) setLoading(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    loadThreads()
+  }, [loadThreads])
+
+  useEffect(() => {
+    let refreshInProgress = false
+    const refreshVisibleInbox = async () => {
+      if (document.visibilityState !== 'visible' || refreshInProgress) return
+      refreshInProgress = true
+      try {
+        await loadThreads({ showLoading: false })
+      } finally {
+        refreshInProgress = false
+      }
+    }
+    const intervalId = window.setInterval(refreshVisibleInbox, 5000)
+    document.addEventListener('visibilitychange', refreshVisibleInbox)
+    return () => {
+      window.clearInterval(intervalId)
+      document.removeEventListener('visibilitychange', refreshVisibleInbox)
+    }
+  }, [loadThreads])
+
+  const filteredThreads = useMemo(() => {
+    const query = search.trim().toLowerCase()
+    return threads.filter((thread) => {
+      if (channelFilter !== 'all' && thread.channel !== channelFilter) return false
+      if (!query) return true
+      return [
+        thread.participant_name,
+        thread.participant_id,
+        thread.account_name,
+        thread.latest_message,
+      ].some((value) => String(value ?? '').toLowerCase().includes(query))
+    })
+  }, [channelFilter, search, threads])
+  const selectedThread =
+    filteredThreads.find((thread) => thread.conversation_key === selectedKey) ?? filteredThreads[0]
+
+  useEffect(() => {
+    const chatArea = chatScrollRef.current
+    if (chatArea && stickToLatestRef.current) {
+      chatArea.scrollTop = chatArea.scrollHeight
+    }
+  }, [selectedThread?.conversation_key, selectedThread?.messages?.at(-1)?.id])
+
+  const syncConversations = async () => {
+    setSyncing(true)
+    setSyncErrors([])
+    setSyncSummary(null)
+    try {
+      const { data } = await api.post('/crm/inbox/sync', { cursors })
+      setCursors(data.next_cursors ?? {})
+      const accounts = data.accounts ?? []
+      const failedAccounts = accounts.filter((account) => account.error)
+      const conversationCount = accounts.reduce(
+        (total, account) => total + (account.conversations ?? 0),
+        0,
+      )
+      setSyncErrors(failedAccounts)
+      setSyncSummary(accounts)
+      await loadThreads({ showLoading: false })
+      const imported = (data.accounts ?? []).reduce(
+        (total, account) => total + (account.messages_added ?? 0),
+        0,
+      )
+      if (failedAccounts.length) {
+        toast.error('Some accounts could not sync', `${failedAccounts.length} account(s) need attention.`)
+      } else if (conversationCount === 0) {
+        toast.success('Inbox checked', 'Meta returned no conversations for the connected accounts.')
+      } else if (imported) {
+        toast.success(
+          'Chats synced',
+          `${imported} new message${imported === 1 ? '' : 's'} imported.`,
+        )
+      } else {
+        toast.success('Chats up to date', `Meta returned ${conversationCount} conversation(s); no new messages were found.`)
+      }
+    } catch (requestError) {
+      setSyncSummary(null)
+      toast.error('Could not sync chats', apiErrorMessage(requestError))
+    } finally {
+      setSyncing(false)
+    }
+  }
+
+  const selectThread = (key) => {
+    selectedKeyRef.current = key
+    setSelectedKey(key)
+    setReplyBody('')
+    stickToLatestRef.current = true
+  }
+
+  const sendReply = async (event) => {
+    event.preventDefault()
+    if (!selectedThread || !replyBody.trim()) return
+
+    setSendingReply(true)
+    try {
+      const { data } = await api.post('/crm/inbox/conversations/reply', {
+        channel: selectedThread.channel,
+        to: selectedThread.participant_id,
+        account_id: selectedThread.account_id,
+        conversation_key: selectedThread.conversation_key,
+        body: replyBody.trim(),
+      })
+      if (data.status !== 'sent') {
+        toast.error('Message not sent', data.detail || `The message status is ${data.status}.`)
+        await loadThreads({ showLoading: false })
+        return
+      }
+      setReplyBody('')
+      toast.success('Reply sent', 'Your message was sent to the conversation.')
+      await loadThreads({ showLoading: false })
+    } catch (requestError) {
+      toast.error('Could not send reply', apiErrorMessage(requestError))
+    } finally {
+      setSendingReply(false)
+    }
+  }
+
   return (
-    <ResourcePage
-      eyebrow="Relationships"
-      title="Unified inbox"
-      description="WhatsApp and social conversations routed to one ownership queue with SLA timers."
-      endpoint="/crm/inbox/conversations"
-      permission="crm.inbox"
-      searchPlaceholder="Search conversations…"
-      emptyIcon={Inbox}
-      emptyTitle="No conversations assigned"
-      canCreate={false}
-      canEdit={false}
-      canDelete={false}
-      fields={[]}
-      filters={[{ name: 'status', label: 'All statuses', options: ['open', 'pending', 'closed'] }]}
-      columns={[
-        { key: 'conversation_key', label: 'Conversation', render: (row) => <Primary title={row.conversation_key} subtitle={row.external_ref || 'No external reference'} /> },
-        { key: 'channel', label: 'Channel', render: (row) => <TypeBadge value={row.channel} /> },
-        { key: 'lead_id', label: 'Lead', render: (row) => <Ref lookup="leads" id={row.lead_id} /> },
-        { key: 'assignee_id', label: 'Owner', render: (row) => <Ref lookup="users" id={row.assignee_id} /> },
-        { key: 'status', label: 'Status', render: (row) => <Status value={row.status} /> },
-        { key: 'sla_due_at', label: 'SLA due', render: (row) => (row.sla_due_at ? dateLabel(row.sla_due_at) : '—') },
-      ]}
-    />
+    <>
+      <PageHeader
+        eyebrow="Relationships"
+        title="Unified inbox"
+        description="New webhook messages appear automatically; sync to import older Meta conversations."
+        actions={
+          <button type="button" className="btn-secondary" onClick={syncConversations} disabled={syncing}>
+            {syncing ? <Spinner className="h-4 w-4" /> : <RefreshCw size={15} />}
+            {Object.keys(cursors).length ? 'Load more Meta chats' : 'Sync Meta chats'}
+          </button>
+        }
+      />
+      {syncErrors.length > 0 && (
+        <div className="mb-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+          <p className="font-semibold">Some accounts could not be synced.</p>
+          {syncErrors.map((account) => (
+            <p key={account.account_id} className="mt-1">
+              {account.account_name}: {account.error}
+            </p>
+          ))}
+          <p className="mt-2 text-xs">
+            Add the missing permission to the Login for Business configuration, reconnect Meta, then sync again.
+            WhatsApp conversations appear when Meta delivers them to the configured webhook.
+          </p>
+        </div>
+      )}
+      {syncSummary?.length > 0 && syncErrors.length === 0 && (
+        <div className="mb-4 rounded-xl border border-sky-200 bg-sky-50 px-4 py-3 text-sm text-sky-900">
+          {syncSummary.reduce((total, account) => total + (account.conversations ?? 0), 0) === 0 ? (
+            <>
+              <p className="font-semibold">Meta returned no conversations for these accounts.</p>
+              <p className="mt-1 text-xs leading-relaxed">
+                Send a direct message to the connected Instagram account or Facebook Page from a different user, then sync again.
+                Instagram message access must also be enabled under Connected tools.
+              </p>
+            </>
+          ) : (
+            <p>
+              Meta returned {syncSummary.reduce((total, account) => total + (account.conversations ?? 0), 0)} conversation(s).
+              If the list is empty, refresh the inbox.
+            </p>
+          )}
+        </div>
+      )}
+      {error && (
+        <div role="alert" className="mb-4 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800">
+          {error}
+        </div>
+      )}
+      <div className="card overflow-hidden">
+        <div className="grid min-h-[620px] lg:h-[calc(100vh-18rem)] lg:min-h-[620px] lg:grid-cols-[minmax(300px,360px)_minmax(0,1fr)]">
+          <aside className="flex min-h-[520px] flex-col border-b border-line lg:min-h-0 lg:overflow-hidden lg:border-b-0 lg:border-r">
+            <header className="border-b border-line px-5 py-4">
+              <div className="flex items-center justify-between gap-3">
+                <h2 className="text-lg font-semibold text-ink">Messages</h2>
+                <span className="text-xs text-muted">{filteredThreads.length} chats</span>
+              </div>
+              <p className="mt-1 text-xs text-muted">Connected account conversations</p>
+            </header>
+            <div className="space-y-3 border-b border-line p-4">
+              <input
+                className="input w-full"
+                value={search}
+                onChange={(event) => setSearch(event.target.value)}
+                placeholder="Search"
+                aria-label="Search conversations"
+              />
+              <div className="flex gap-2 overflow-x-auto pb-1" role="group" aria-label="Filter conversations by channel">
+                {['all', 'facebook', 'instagram', 'whatsapp'].map((channel) => (
+                  <button
+                    key={channel}
+                    type="button"
+                    className={channelFilter === channel ? 'btn-primary shrink-0 !px-3 !py-1.5 text-xs' : 'btn-secondary shrink-0 !px-3 !py-1.5 text-xs'}
+                    onClick={() => setChannelFilter(channel)}
+                  >
+                    {channel === 'all' ? 'All' : channel}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div aria-label="Conversation list" className="min-h-0 max-h-[max(200px,60vh)] flex-1 overflow-y-auto overscroll-contain lg:max-h-none">
+              {loading ? (
+                <div className="flex items-center justify-center gap-2 px-4 py-10 text-sm text-muted">
+                  <Spinner className="h-4 w-4" />
+                  Loading chats…
+                </div>
+              ) : filteredThreads.length === 0 ? (
+                <div className="px-5 py-10 text-center">
+                  <Inbox className="mx-auto h-8 w-8 text-muted/60" />
+                  <p className="mt-3 text-sm font-semibold text-ink">
+                    {threads.length ? 'No matching chats' : 'No chats available'}
+                  </p>
+                  <p className="mt-1 text-xs leading-relaxed text-muted">
+                    {threads.length
+                      ? 'Try another channel or search term.'
+                      : syncErrors.length
+                        ? 'Meta has not granted access to one or more inboxes. Fix the permission above, reconnect, and sync again.'
+                        : 'Sync Meta chats or wait for a new WhatsApp message to arrive through the webhook.'}
+                  </p>
+                </div>
+              ) : (
+                filteredThreads.map((thread) => {
+                  const active = thread.conversation_key === selectedThread?.conversation_key
+                  const person = thread.participant_name || thread.participant_id
+                  return (
+                    <button
+                      key={thread.conversation_key}
+                      type="button"
+                      onClick={() => selectThread(thread.conversation_key)}
+                      className={`flex w-full items-center gap-3 border-b border-line px-4 py-3.5 text-left transition ${
+                        active ? 'bg-primary-soft/50' : 'hover:bg-surface-muted'
+                      }`}
+                    >
+                      <Avatar name={person} size="md" className="h-12 w-12 text-sm" />
+                      <span className="min-w-0 flex-1">
+                        <span className="flex items-center justify-between gap-2">
+                          <span className="truncate text-sm font-semibold text-ink">{person}</span>
+                          <span className="shrink-0 text-[10px] text-muted">
+                            {dateLabel(thread.latest_message_at)}
+                          </span>
+                        </span>
+                        <span className="mt-1 block truncate text-xs text-muted">
+                          {thread.latest_message || 'Attachment or non-text message'}
+                        </span>
+                        <span className="mt-1 block truncate text-[10px] font-medium text-muted">
+                          {thread.account_name} · {thread.channel}
+                        </span>
+                      </span>
+                    </button>
+                  )
+                })
+              )}
+            </div>
+          </aside>
+          <section className="flex min-h-[520px] flex-col lg:min-h-0">
+            {selectedThread ? (
+              <>
+                <header className="flex items-center justify-between gap-3 border-b border-line px-5 py-4">
+                  <div className="flex min-w-0 items-center gap-3">
+                    <Avatar
+                      name={selectedThread.participant_name || selectedThread.participant_id}
+                      size="md"
+                    />
+                    <div className="min-w-0">
+                      <h2 className="truncate font-semibold text-ink">
+                        {selectedThread.participant_name || selectedThread.participant_id}
+                      </h2>
+                      <p className="mt-1 truncate text-xs text-muted">
+                        {selectedThread.account_name} · {selectedThread.channel}
+                      </p>
+                    </div>
+                  </div>
+                  <Status value={selectedThread.status} />
+                </header>
+                <div
+                  ref={chatScrollRef}
+                  aria-label="Chat messages"
+                  className="min-h-[200px] max-h-[max(200px,60vh)] flex-1 space-y-3 overflow-y-auto overscroll-contain bg-surface-muted/30 p-4 sm:p-6 lg:max-h-none lg:min-h-0"
+                  onScroll={(event) => {
+                    const { scrollHeight, scrollTop, clientHeight } = event.currentTarget
+                    stickToLatestRef.current = scrollHeight - scrollTop - clientHeight < 48
+                  }}
+                >
+                  {selectedThread.messages.map((message) => {
+                    const outgoing = message.direction === 'outbound'
+                    return (
+                      <div
+                        key={message.id}
+                        className={`flex ${outgoing ? 'justify-end' : 'justify-start'}`}
+                      >
+                        {!outgoing && (
+                          <Avatar
+                            name={selectedThread.participant_name || selectedThread.participant_id}
+                            size="sm"
+                            className="mr-2 mt-auto"
+                          />
+                        )}
+                        <div
+                          className={`max-w-[85%] rounded-2xl px-4 py-3 text-sm shadow-sm sm:max-w-[70%] ${
+                            outgoing
+                              ? 'rounded-br-md bg-gradient-to-br from-fuchsia-600 via-purple-600 to-indigo-500 text-white'
+                              : 'rounded-bl-md border border-line bg-surface text-ink'
+                          }`}
+                        >
+                          <p className="whitespace-pre-wrap break-words">{message.body}</p>
+                          {outgoing && message.delivery_status && message.delivery_status !== 'sent' && (
+                            <p className="mt-2 text-[10px] font-medium text-amber-100">
+                              Not sent · {message.delivery_status}
+                            </p>
+                          )}
+                          <p className={`mt-2 text-[10px] ${outgoing ? 'text-white/75' : 'text-muted'}`}>
+                            {outgoing ? selectedThread.account_name : selectedThread.participant_name || selectedThread.channel}
+                            {' · '}
+                            {dateTimeLabel(message.posted_at)}
+                          </p>
+                        </div>
+                      </div>
+                    )
+                  })}
+                </div>
+                <footer className="border-t border-line px-5 py-3">
+                  {can('crm.inbox.reply') ? (
+                    <form onSubmit={sendReply} className="space-y-2">
+                      <label className="sr-only" htmlFor="inbox-reply">Write a reply</label>
+                      <div className="flex items-end gap-2">
+                        <textarea
+                          id="inbox-reply"
+                          className="input min-h-[44px] flex-1 resize-y"
+                          value={replyBody}
+                          onChange={(event) => setReplyBody(event.target.value)}
+                          placeholder={`Reply to ${selectedThread.participant_name || selectedThread.participant_id}…`}
+                          maxLength={2000}
+                          rows={2}
+                          disabled={sendingReply}
+                        />
+                        <button
+                          type="submit"
+                          className="btn-primary shrink-0"
+                          disabled={sendingReply || !replyBody.trim()}
+                        >
+                          {sendingReply ? <Spinner className="h-4 w-4" /> : <Send size={15} />}
+                          Send
+                        </button>
+                      </div>
+                      <p className="text-[11px] text-muted">
+                        {selectedThread.channel === 'whatsapp'
+                          ? 'WhatsApp replies require the customer’s opt-in.'
+                          : 'Meta replies are available within 24 hours of the customer’s latest message.'}
+                        {' · '}Showing {selectedThread.messages.length} of {selectedThread.message_count} messages.
+                      </p>
+                    </form>
+                  ) : (
+                    <p className="text-xs text-muted">
+                      You do not have permission to reply. Showing {selectedThread.messages.length} of {selectedThread.message_count} messages.
+                    </p>
+                  )}
+                </footer>
+              </>
+            ) : (
+              <div className="flex flex-1 flex-col items-center justify-center px-6 py-12 text-center">
+                <span className="flex h-16 w-16 items-center justify-center rounded-full border border-line text-primary">
+                  <MessageSquare size={28} />
+                </span>
+                <h2 className="mt-4 text-lg font-semibold text-ink">Your messages</h2>
+                <p className="mt-1 max-w-sm text-sm text-muted">
+                  Select a conversation to view the chat. New messages will appear here after access is granted or a webhook receives them.
+                </p>
+              </div>
+            )}
+          </section>
+        </div>
+      </div>
+    </>
   )
 }
 
@@ -797,76 +1184,249 @@ export function SocialAccountsPage() {
 export function SocialPostsPage() {
   const can = useAuth((state) => state.can)
   const [accounts, setAccounts] = useState([])
+  const [selectedAccountId, setSelectedAccountId] = useState('')
+  const [feed, setFeed] = useState([])
+  const [feedCursor, setFeedCursor] = useState(null)
+  const [feedLoading, setFeedLoading] = useState(false)
+  const [feedError, setFeedError] = useState('')
+  const [likedPostIds, setLikedPostIds] = useState(() => new Set())
+  const feedRequestRef = useRef(0)
 
   useEffect(() => {
     api.get('/crm/social/accounts', { params: { page: 1, size: 100 } })
-      .then(({ data }) => setAccounts((data.items ?? data).filter((account) => account.connected && account.is_active)))
+      .then(({ data }) => {
+        const connectedAccounts = (data.items ?? data).filter((account) => account.connected && account.is_active)
+        setAccounts(connectedAccounts)
+        setSelectedAccountId((current) => (
+          connectedAccounts.some((account) => account.id === current)
+            ? current
+            : connectedAccounts[0]?.id || ''
+        ))
+      })
       .catch((requestError) => toast.error('Could not load social accounts', apiErrorMessage(requestError)))
   }, [])
 
+  const loadFeed = useCallback(async (accountId, cursor = null, append = false) => {
+    if (!accountId) return
+    const requestId = ++feedRequestRef.current
+    setFeedLoading(true)
+    setFeedError('')
+    try {
+      const { data } = await api.get(`/crm/social/accounts/${accountId}/posts`, {
+        params: { limit: 25, ...(cursor ? { after: cursor } : {}) },
+      })
+      if (requestId !== feedRequestRef.current) return
+      setFeed((current) => (append ? [...current, ...(data.items ?? [])] : (data.items ?? [])))
+      setFeedCursor(data.next_cursor ?? null)
+    } catch (requestError) {
+      if (requestId === feedRequestRef.current) {
+        setFeedError(apiErrorMessage(requestError, 'Could not load posts from this account.'))
+      }
+    } finally {
+      if (requestId === feedRequestRef.current) setFeedLoading(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!selectedAccountId) {
+      setFeed([])
+      setFeedCursor(null)
+      return undefined
+    }
+    setFeed([])
+    setFeedCursor(null)
+    void loadFeed(selectedAccountId)
+    return () => {
+      feedRequestRef.current += 1
+    }
+  }, [loadFeed, selectedAccountId])
+
+  const selectedAccount = accounts.find((account) => account.id === selectedAccountId)
+
   return (
-    <ResourcePage
-      eyebrow="Relationships"
-      title="Social publishing"
-      description="Create drafts, approve them, then publish through an authorized Meta account."
-      endpoint="/crm/social/posts"
-      permission="crm.socialpost"
-      createLabel="Create draft"
-      canCreate={accounts.length > 0}
-      searchPlaceholder="Search social posts…"
-      emptyIcon={Send}
-      emptyTitle="No social posts yet"
-      canEdit={false}
-      canDelete={false}
-      fields={[
-        {
-          name: 'account_id',
-          label: 'Connected account',
-          type: 'select',
-          options: accounts.map((account) => ({
-            value: account.id,
-            label: `${account.display_name || account.channel} · ${account.channel}`,
-          })),
-          required: true,
-        },
-        { name: 'body', label: 'Post text', type: 'textarea', required: true, colSpan: 2 },
-        {
-          name: 'media_refs',
-          label: 'Media URLs (JSON list)',
-          type: 'json',
-          default: '[]',
-          placeholder: '["https://public.example/image.jpg"]',
-          colSpan: 2,
-          help: 'Instagram needs one publicly accessible HTTPS image URL. Facebook currently supports text-only posts.',
-        },
-      ]}
-      filters={[{ name: 'status', label: 'All statuses', options: ['draft', 'pending_approval', 'approved', 'published', 'failed'] }]}
-      columns={[
-        { key: 'body', label: 'Post', render: (row) => <Primary title={row.body} subtitle={row.scheduled_at ? `Scheduled ${dateLabel(row.scheduled_at)}` : 'No schedule'} /> },
-        { key: 'account_id', label: 'Account', render: (row) => <span className="font-mono text-xs">{String(row.account_id).slice(0, 8)}</span> },
-        { key: 'status', label: 'Status', render: (row) => <Status value={row.status} /> },
-        { key: 'external_post_id', label: 'External post' },
-        { key: 'published_at', label: 'Published', render: (row) => (row.published_at ? dateLabel(row.published_at) : '—') },
-      ]}
-      rowActions={[
-        {
-          label: 'Approve',
-          icon: CheckCircle2,
-          show: (row) => can('crm.socialpost.approve') && ['draft', 'pending_approval'].includes(row.status),
-          onClick: async (row, { reload }) => {
-            if (await postAction(`/crm/social/posts/${row.id}/approve`, 'Post approved', 'The post is ready to publish.')) reload()
+    <>
+      <SectionCard
+        title="Posts from connected accounts"
+        description="Browse recent Facebook Page and Instagram professional-account posts. Instagram like counts are shown; Meta does not allow liking Instagram media through this API."
+        action={
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              aria-label="Connected social account"
+              value={selectedAccountId}
+              onChange={(event) => {
+                setSelectedAccountId(event.target.value)
+                setLikedPostIds(new Set())
+              }}
+              className="rounded-xl border border-line bg-surface px-3 py-2 text-xs font-semibold text-ink"
+              disabled={!accounts.length}
+            >
+              {accounts.map((account) => (
+                <option key={account.id} value={account.id}>
+                  {account.display_name || account.channel} · {account.channel}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              className="inline-flex items-center gap-2 rounded-xl border border-line px-3 py-2 text-xs font-bold text-ink hover:bg-surface-muted disabled:opacity-50"
+              onClick={() => loadFeed(selectedAccountId)}
+              disabled={!selectedAccountId || feedLoading}
+            >
+              <RefreshCw size={14} className={feedLoading ? 'animate-spin' : ''} />
+              Refresh
+            </button>
+          </div>
+        }
+      >
+        {feedError && <p role="alert" className="border-b border-line px-5 py-3 text-xs text-danger">{feedError}</p>}
+        {!accounts.length ? (
+          <p className="p-5 text-sm text-muted">Connect a Facebook Page or Instagram professional account to view its posts.</p>
+        ) : feedLoading && !feed.length ? (
+          <LoadingBlock />
+        ) : feedError && !feed.length ? (
+          <p className="p-5 text-sm text-muted">The feed could not be loaded. Resolve the Meta error above, then refresh.</p>
+        ) : !feed.length ? (
+          <p className="p-5 text-sm text-muted">No posts were returned for this connected account.</p>
+        ) : (
+          <div className="grid grid-cols-2 gap-3 p-3 sm:grid-cols-3 sm:gap-4 sm:p-4 2xl:grid-cols-4">
+            {feed.map((post) => (
+              <article key={post.id} className="group overflow-hidden rounded-2xl border border-line bg-surface transition hover:-translate-y-0.5 hover:shadow-[var(--shadow-float)]">
+                <div className="relative aspect-square overflow-hidden bg-surface-muted">
+                  {post.media_url ? (
+                    <img
+                      src={post.media_url}
+                      alt=""
+                      loading="lazy"
+                      referrerPolicy="no-referrer"
+                      className="h-full w-full object-cover transition duration-300 group-hover:scale-105"
+                    />
+                  ) : (
+                    <div className="flex h-full items-center justify-center bg-gradient-to-br from-surface-muted to-surface-2 p-5 text-center text-xs font-semibold text-muted">
+                      Text post · no media preview
+                    </div>
+                  )}
+                  {post.media_type && (
+                    <span className="absolute right-2 top-2 rounded-lg bg-ink/75 px-2 py-1 text-[9px] font-bold uppercase tracking-wide text-white">
+                      {post.media_type.replaceAll('_', ' ')}
+                    </span>
+                  )}
+                </div>
+                <div className="space-y-3 p-3 sm:p-4">
+                  <p className="line-clamp-3 min-h-[3.75rem] break-words text-xs leading-relaxed text-ink sm:text-sm">
+                    {post.text || 'Media post'}
+                  </p>
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] text-muted sm:text-[11px]">
+                    {post.created_at && <span>{dateTimeLabel(post.created_at)}</span>}
+                    <span className="inline-flex items-center gap-1"><ThumbsUp size={12} />{post.like_count ?? 0}</span>
+                    <span className="inline-flex items-center gap-1"><MessageSquare size={12} />{post.comment_count ?? 0}</span>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line pt-3">
+                    {post.permalink ? (
+                      <a href={post.permalink} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-xs font-bold text-primary hover:underline">
+                        Open post <ExternalLink size={12} />
+                      </a>
+                    ) : <span />}
+                    {selectedAccount?.channel === 'facebook' && can('crm.socialpost.publish') && (
+                      <button
+                        type="button"
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-line px-2.5 py-1.5 text-[10px] font-bold text-ink hover:bg-surface-muted disabled:opacity-50 sm:text-xs"
+                        disabled={likedPostIds.has(post.id)}
+                        onClick={async () => {
+                          if (await postAction(
+                            `/crm/social/accounts/${selectedAccountId}/posts/${encodeURIComponent(post.id)}/like`,
+                            'Page liked post',
+                            'The connected Facebook Page liked this post.',
+                          )) {
+                            setLikedPostIds((current) => new Set(current).add(post.id))
+                          }
+                        }}
+                      >
+                        <ThumbsUp size={13} />
+                        {likedPostIds.has(post.id) ? 'Liked' : 'Like as Page'}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </article>
+            ))}
+          </div>
+        )}
+        {feedCursor && (
+          <div className="border-t border-line p-4 text-center">
+            <button
+              type="button"
+              className="rounded-xl border border-line px-4 py-2 text-xs font-bold text-ink hover:bg-surface-muted disabled:opacity-50"
+              onClick={() => loadFeed(selectedAccountId, feedCursor, true)}
+              disabled={feedLoading}
+            >
+              {feedLoading ? 'Loading…' : 'Load more posts'}
+            </button>
+          </div>
+        )}
+      </SectionCard>
+      <ResourcePage
+        eyebrow="Relationships"
+        title="Social publishing"
+        description="Create drafts, approve them, then publish through an authorized Meta account."
+        endpoint="/crm/social/posts"
+        permission="crm.socialpost"
+        createLabel="Create draft"
+        canCreate={accounts.length > 0}
+        searchPlaceholder="Search social posts…"
+        emptyIcon={Send}
+        emptyTitle="No social posts yet"
+        canEdit={false}
+        canDelete={false}
+        fields={[
+          {
+            name: 'account_id',
+            label: 'Connected account',
+            type: 'select',
+            options: accounts.map((account) => ({
+              value: account.id,
+              label: `${account.display_name || account.channel} · ${account.channel}`,
+            })),
+            required: true,
           },
-        },
-        {
-          label: 'Publish',
-          icon: Send,
-          show: (row) => can('crm.socialpost.publish') && ['approved', 'scheduled'].includes(row.status),
-          onClick: async (row, { reload }) => {
-            if (await postAction(`/crm/social/posts/${row.id}/publish`, 'Post published', 'The publish outcome was recorded.')) reload()
+          { name: 'body', label: 'Post text / caption', type: 'textarea', required: true, colSpan: 2 },
+          {
+            name: 'media_refs',
+            label: 'Media URLs (JSON list)',
+            type: 'json',
+            default: '[]',
+            placeholder: '["https://public.example/image.jpg"]',
+            colSpan: 2,
+            help: 'Facebook supports text or one public HTTPS image. Instagram supports one public HTTPS image with a caption. Drafts must be approved before publishing.',
           },
-        },
-      ]}
-    />
+        ]}
+        filters={[{ name: 'status', label: 'All statuses', options: ['draft', 'pending_approval', 'approved', 'published', 'failed'] }]}
+        columns={[
+          { key: 'body', label: 'Post', render: (row) => <Primary title={row.body} subtitle={row.scheduled_at ? `Scheduled ${dateLabel(row.scheduled_at)}` : 'No schedule'} /> },
+          { key: 'account_id', label: 'Account', render: (row) => <span className="font-mono text-xs">{String(row.account_id).slice(0, 8)}</span> },
+          { key: 'status', label: 'Status', render: (row) => <Status value={row.status} /> },
+          { key: 'external_post_id', label: 'External post' },
+          { key: 'published_at', label: 'Published', render: (row) => (row.published_at ? dateLabel(row.published_at) : '—') },
+        ]}
+        rowActions={[
+          {
+            label: 'Approve',
+            icon: CheckCircle2,
+            show: (row) => can('crm.socialpost.approve') && ['draft', 'pending_approval'].includes(row.status),
+            onClick: async (row, { reload }) => {
+              if (await postAction(`/crm/social/posts/${row.id}/approve`, 'Post approved', 'The post is ready to publish.')) reload()
+            },
+          },
+          {
+            label: 'Publish',
+            icon: Send,
+            show: (row) => can('crm.socialpost.publish') && ['approved', 'scheduled'].includes(row.status),
+            onClick: async (row, { reload }) => {
+              if (await postAction(`/crm/social/posts/${row.id}/publish`, 'Post published', 'The publish outcome was recorded.')) reload()
+            },
+          },
+        ]}
+      />
+    </>
   )
 }
 

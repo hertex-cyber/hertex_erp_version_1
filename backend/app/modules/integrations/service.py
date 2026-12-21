@@ -225,6 +225,8 @@ async def send_message(
             if connected_account.token_expires_at and connected_account.token_expires_at <= datetime.now(timezone.utc):
                 raise ForbiddenError("WhatsApp connection expired; reconnect the account")
             phone_number_id = connected_account.external_account_id
+        if phone_number_id:
+            data["phone_number_id"] = phone_number_id
         result: DeliveryResult = await WhatsAppCloudAdapter(
             token=token,
             phone_number_id=phone_number_id,

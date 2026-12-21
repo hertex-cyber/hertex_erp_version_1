@@ -1,6 +1,7 @@
 import hashlib
 import hmac
 import json
+from datetime import datetime, timedelta, timezone
 from urllib.parse import parse_qs, urlparse
 from uuid import UUID
 
@@ -9,9 +10,34 @@ from sqlalchemy import select
 
 from app.core.config import settings
 from app.core.crypto import decrypt, encrypt
+from app.core.exceptions import ValidationError
 from app.db.session import AsyncSessionLocal
-from app.modules.crm.models import Lead, SocialAccount
+from app.modules.crm import service as crm_service
+from app.modules.crm.models import Lead, SocialAccount, SocialMessage
 from app.modules.integrations import social_oauth_router
+
+
+async def _create_connected_social_account(client, auth, *, channel, external_id, token):
+    response = await client.post(
+        "/api/v1/crm/social/accounts",
+        headers=auth,
+        json={
+            "channel": channel,
+            "external_account_id": external_id,
+            "display_name": f"Test {channel}",
+        },
+    )
+    assert response.status_code == 201, response.text
+    account_id = response.json()["id"]
+    if token:
+        ciphertext, nonce, key_version = encrypt(token)
+        async with AsyncSessionLocal() as db:
+            account = await db.get(SocialAccount, UUID(account_id))
+            account.access_token_ciphertext = ciphertext
+            account.access_token_nonce = nonce
+            account.access_token_key_version = key_version
+            await db.commit()
+    return account_id
 
 
 @pytest.mark.asyncio
@@ -215,6 +241,40 @@ async def test_meta_oauth_connects_assets_and_syncs_signed_inbox_messages(
         for item in inbox.json()["items"]
     )
 
+    instagram_payload = {
+        "object": "instagram",
+        "entry": [
+            {
+                "id": "instagram-200",
+                "messaging": [
+                    {
+                        "sender": {"id": "ig-person-900"},
+                        "timestamp": 1797850001000,
+                        "message": {"mid": "ig-message-001", "text": "Hi from Instagram"},
+                    }
+                ],
+            }
+        ],
+    }
+    instagram_raw = json.dumps(instagram_payload).encode()
+    instagram_signature = "sha256=" + hmac.new(
+        b"webhook-signing-secret", instagram_raw, hashlib.sha256
+    ).hexdigest()
+    instagram_webhook = await client.post(
+        "/api/v1/integrations/meta/webhook",
+        content=instagram_raw,
+        headers={"x-hub-signature-256": instagram_signature},
+    )
+    assert instagram_webhook.status_code == 200, instagram_webhook.text
+    assert instagram_webhook.json()["received"] == 1
+    inbox_threads = await client.get("/api/v1/crm/inbox/threads", headers=auth)
+    instagram_thread = next(
+        item
+        for item in inbox_threads.json()["items"]
+        if item["conversation_key"] == "instagram:instagram-200:ig-person-900"
+    )
+    assert instagram_thread["latest_message"] == "Hi from Instagram"
+
     async def fake_fetch_lead(adapter, leadgen_id):
         assert leadgen_id == "leadgen-001"
         assert adapter.token == "page-token"
@@ -322,3 +382,454 @@ async def test_approved_facebook_post_uses_connected_page_token(
             {"message": "Approved page update"},
         )
     ]
+
+
+@pytest.mark.asyncio
+async def test_social_feed_reads_facebook_posts_and_page_can_like_them(client, auth, monkeypatch):
+    account_id = await _create_connected_social_account(
+        client,
+        auth,
+        channel="facebook",
+        external_id="123456",
+        token="page-feed-token",
+    )
+    calls = []
+
+    async def fake_meta_request(path, token, *, method, params=None):
+        calls.append((path, token, method, params))
+        if method == "GET":
+            return {
+                "data": [
+                    {
+                        "id": "123456_7890",
+                        "message": "A Page update",
+                        "full_picture": "https://cdn.example.test/post.jpg",
+                        "permalink_url": "https://facebook.example.test/post/7890",
+                        "created_time": "2026-01-02T03:04:05+0000",
+                        "likes": {"summary": {"total_count": 8}},
+                        "comments": {"summary": {"total_count": 2}},
+                    }
+                ],
+                "paging": {"cursors": {"after": "next-cursor"}},
+            }
+        return {"success": True}
+
+    monkeypatch.setattr("app.modules.crm.service._meta_request", fake_meta_request)
+
+    feed_response = await client.get(
+        f"/api/v1/crm/social/accounts/{account_id}/posts",
+        headers=auth,
+        params={"limit": 25},
+    )
+
+    assert feed_response.status_code == 200, feed_response.text
+    assert feed_response.json() == {
+        "items": [
+            {
+                "id": "123456_7890",
+                "text": "A Page update",
+                "media_url": "https://cdn.example.test/post.jpg",
+                "permalink": "https://facebook.example.test/post/7890",
+                "created_at": "2026-01-02T03:04:05+0000",
+                "media_type": "image",
+                "like_count": 8,
+                "comment_count": 2,
+            }
+        ],
+        "next_cursor": "next-cursor",
+    }
+    assert calls[0][3]["limit"] == "25"
+    assert "likes.summary(true)" in calls[0][3]["fields"]
+
+    like_response = await client.post(
+        f"/api/v1/crm/social/accounts/{account_id}/posts/123456_7890/like",
+        headers=auth,
+    )
+
+    assert like_response.status_code == 200, like_response.text
+    assert like_response.json() == {"success": True}
+    assert calls[0][0:3] == ("/123456/feed", "page-feed-token", "GET")
+    assert calls[1][0:3] == ("/123456_7890/likes", "page-feed-token", "POST")
+
+
+@pytest.mark.asyncio
+async def test_instagram_feed_exposes_counts_but_rejects_like_action(client, auth, monkeypatch):
+    account_id = await _create_connected_social_account(
+        client,
+        auth,
+        channel="instagram",
+        external_id="ig-456",
+        token="page-ig-token",
+    )
+    calls = []
+
+    async def fake_meta_request(path, token, *, method, params=None):
+        calls.append((path, token, method, params))
+        return {
+            "data": [
+                {
+                    "id": "ig-media-789",
+                    "caption": "Instagram caption",
+                    "media_type": "IMAGE",
+                    "media_url": "https://cdn.example.test/ig.jpg",
+                    "permalink": "https://instagram.example.test/p/789",
+                    "timestamp": "2026-02-03T04:05:06+0000",
+                    "like_count": 12,
+                    "comments_count": 3,
+                },
+                {
+                    "id": "ig-video-789",
+                    "caption": "Instagram video",
+                    "media_type": "VIDEO",
+                    "media_url": "https://cdn.example.test/video.mp4",
+                    "thumbnail_url": "https://cdn.example.test/video-thumbnail.jpg",
+                    "permalink": "https://instagram.example.test/reel/789",
+                    "timestamp": "2026-02-04T04:05:06+0000",
+                    "like_count": 13,
+                    "comments_count": 4,
+                },
+            ]
+        }
+
+    monkeypatch.setattr("app.modules.crm.service._meta_request", fake_meta_request)
+
+    feed_response = await client.get(
+        f"/api/v1/crm/social/accounts/{account_id}/posts",
+        headers=auth,
+    )
+    assert feed_response.status_code == 200, feed_response.text
+    assert feed_response.json()["items"][0]["like_count"] == 12
+    assert feed_response.json()["items"][1]["media_url"] == "https://cdn.example.test/video-thumbnail.jpg"
+    assert calls[0][0:3] == ("/ig-456/media", "page-ig-token", "GET")
+
+    like_response = await client.post(
+        f"/api/v1/crm/social/accounts/{account_id}/posts/123456_7890/like",
+        headers=auth,
+    )
+    assert like_response.status_code == 422
+    assert "does not support liking Instagram" in like_response.json()["detail"]
+    assert len(calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_meta_request_surfaces_provider_permission_error(monkeypatch):
+    class FakeResponse:
+        is_success = False
+
+        @staticmethod
+        def json():
+            return {
+                "error": {
+                    "code": 10,
+                    "message": "Application does not have permission for this action.",
+                }
+            }
+
+    class FakeClient:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_):
+            return None
+
+        async def request(self, *_args, **_kwargs):
+            return FakeResponse()
+
+    monkeypatch.setattr(
+        "app.modules.crm.service.httpx.AsyncClient",
+        lambda **_kwargs: FakeClient(),
+    )
+
+    with pytest.raises(
+        ValidationError,
+        match=r"Meta rejected the request \(code 10\): Application does not have permission",
+    ):
+        await crm_service._meta_request(
+            "/page-id/feed",
+            "test-token",
+            method="GET",
+        )
+
+
+@pytest.mark.asyncio
+async def test_approved_facebook_image_post_uses_page_photos_endpoint(client, auth, monkeypatch):
+    account_id = await _create_connected_social_account(
+        client,
+        auth,
+        channel="facebook",
+        external_id="page-image-100",
+        token="page-image-token",
+    )
+    calls = []
+
+    async def fake_meta_publish(path, token, payload):
+        calls.append((path, token, payload))
+        return {"id": "published-page-photo-123"}
+
+    monkeypatch.setattr("app.modules.crm.service._meta_publish", fake_meta_publish)
+    post_response = await client.post(
+        "/api/v1/crm/social/posts",
+        headers=auth,
+        json={
+            "account_id": account_id,
+            "body": "Photo announcement",
+            "media_refs": ["https://cdn.example.test/announcement.jpg"],
+        },
+    )
+    assert post_response.status_code == 201, post_response.text
+    post_id = post_response.json()["id"]
+    approved = await client.post(
+        f"/api/v1/crm/social/posts/{post_id}/approve",
+        headers=auth,
+    )
+    assert approved.status_code == 200, approved.text
+
+    published = await client.post(
+        f"/api/v1/crm/social/posts/{post_id}/publish",
+        headers=auth,
+    )
+
+    assert published.status_code == 200, published.text
+    assert calls == [
+        (
+            "/page-image-100/photos",
+            "page-image-token",
+            {
+                "url": "https://cdn.example.test/announcement.jpg",
+                "caption": "Photo announcement",
+            },
+        )
+    ]
+
+
+@pytest.mark.asyncio
+async def test_meta_inbox_sync_imports_conversations_and_paginates(client, auth, monkeypatch):
+    account_id = await _create_connected_social_account(
+        client,
+        auth,
+        channel="facebook",
+        external_id="page-inbox-100",
+        token="page-inbox-token",
+    )
+    calls = []
+    now = datetime.now(timezone.utc)
+
+    async def fake_meta_request(path, token, *, method, params=None, json_body=None):
+        calls.append((path, token, method, params, json_body))
+        if method == "POST":
+            return {"message_id": "reply-message-1", "recipient_id": "person-1"}
+        if params and params.get("after") == "next-page":
+            return {"data": []}
+        return {
+            "data": [
+                {
+                    "id": "conversation-1",
+                    "participants": {
+                        "data": [
+                            {"id": "page-inbox-100", "name": "Hertex Page"},
+                            {"id": "person-1", "name": "A Customer"},
+                        ]
+                    },
+                    "messages": {
+                        "data": [
+                            {
+                                "id": "message-in",
+                                "from": {"id": "person-1"},
+                                "message": "Do you have this in stock?",
+                                "created_time": (now - timedelta(minutes=2)).isoformat(),
+                            },
+                            {
+                                "id": "message-out",
+                                "from": {"id": "page-inbox-100"},
+                                "message": "Yes, we do.",
+                                "created_time": (now - timedelta(minutes=1)).isoformat(),
+                            },
+                        ]
+                    },
+                }
+            ],
+            "paging": {"cursors": {"after": "next-page"}},
+        }
+
+    monkeypatch.setattr(crm_service, "_meta_request", fake_meta_request)
+
+    synced = await client.post(
+        "/api/v1/crm/inbox/sync",
+        headers=auth,
+        json={"cursors": {}},
+    )
+
+    assert synced.status_code == 200, synced.text
+    assert synced.json()["has_more"] is True
+    assert synced.json()["next_cursors"][account_id] == "next-page"
+    account_result = next(
+        item for item in synced.json()["accounts"] if item["account_id"] == account_id
+    )
+    assert account_result["messages_added"] == 2
+    account_call = next(call for call in calls if call[0] == "/page-inbox-100/conversations")
+    assert account_call[0:3] == ("/page-inbox-100/conversations", "page-inbox-token", "GET")
+    assert account_call[3]["platform"] == "MESSENGER"
+    assert "messages.limit(20)" in account_call[3]["fields"]
+
+    inbox = await client.get("/api/v1/crm/inbox/threads", headers=auth)
+
+    assert inbox.status_code == 200, inbox.text
+    thread = next(item for item in inbox.json()["items"] if item["account_id"] == account_id)
+    assert thread["participant_name"] == "A Customer"
+    assert thread["channel"] == "facebook"
+    assert [message["direction"] for message in thread["messages"]] == ["inbound", "outbound"]
+    assert thread["latest_message"] == "Yes, we do."
+
+    reply = await client.post(
+        "/api/v1/crm/inbox/conversations/reply",
+        headers=auth,
+        json={
+            "account_id": account_id,
+            "channel": "facebook",
+            "conversation_key": thread["conversation_key"],
+            "to": thread["participant_id"],
+            "body": "Thanks for asking!",
+        },
+    )
+    assert reply.status_code == 200, reply.text
+    assert reply.json() == {"message_id": "reply-message-1", "status": "sent"}
+    send_call = next(call for call in calls if call[2] == "POST")
+    assert send_call[0:3] == ("/page-inbox-100/messages", "page-inbox-token", "POST")
+    assert send_call[4] == {
+        "recipient": {"id": "person-1"},
+        "messaging_type": "RESPONSE",
+        "message": {"text": "Thanks for asking!"},
+    }
+
+    updated_inbox = await client.get("/api/v1/crm/inbox/threads", headers=auth)
+    updated_thread = next(
+        item for item in updated_inbox.json()["items"] if item["account_id"] == account_id
+    )
+    assert updated_thread["latest_message"] == "Thanks for asking!"
+    assert updated_thread["messages"][-1]["direction"] == "outbound"
+
+    async with AsyncSessionLocal() as db:
+        inbound = await db.scalar(
+            select(SocialMessage).where(
+                SocialMessage.account_id == UUID(account_id),
+                SocialMessage.external_message_id == "message-in",
+            )
+        )
+        inbound.posted_at = now - timedelta(hours=25)
+        await db.commit()
+    expired_reply = await client.post(
+        "/api/v1/crm/inbox/conversations/reply",
+        headers=auth,
+        json={
+            "account_id": account_id,
+            "channel": "facebook",
+            "conversation_key": thread["conversation_key"],
+            "to": thread["participant_id"],
+            "body": "This reply is outside the messaging window.",
+        },
+    )
+    assert expired_reply.status_code == 403
+    assert "within 24 hours" in expired_reply.json()["detail"]
+
+    next_page = await client.post(
+        "/api/v1/crm/inbox/sync",
+        headers=auth,
+        json={"cursors": synced.json()["next_cursors"]},
+    )
+
+    assert next_page.status_code == 200, next_page.text
+    assert next_page.json()["has_more"] is False
+    assert any(
+        call[0] == "/page-inbox-100/conversations"
+        and call[3].get("after") == "next-page"
+        for call in calls
+    )
+
+
+@pytest.mark.asyncio
+async def test_instagram_inbox_sync_uses_linked_facebook_page(client, auth, monkeypatch):
+    account_id = await _create_connected_social_account(
+        client,
+        auth,
+        channel="instagram",
+        external_id="ig-inbox-100",
+        token="page-ig-inbox-token",
+    )
+    async with AsyncSessionLocal() as db:
+        account = await db.get(SocialAccount, UUID(account_id))
+        account.provider_metadata = {"facebook_page_id": "page-linked-100"}
+        await db.commit()
+    calls = []
+    now = datetime.now(timezone.utc)
+
+    async def fake_meta_request(path, token, *, method, params=None, json_body=None):
+        calls.append((path, token, method, params, json_body))
+        if method == "POST":
+            return {"message_id": "ig-reply-1", "recipient_id": "ig-person-1"}
+        return {
+            "data": [
+                {
+                    "id": "ig-conversation-1",
+                    "participants": {
+                        "data": [
+                            {"id": "ig-inbox-100", "username": "Hertex"},
+                            {"id": "ig-person-1", "username": "customer"},
+                        ]
+                    },
+                    "messages": {
+                        "data": [
+                            {
+                                "id": "ig-message-1",
+                                "from": {"id": "ig-person-1"},
+                                "message": "Is this available?",
+                                "created_time": (now - timedelta(minutes=2)).isoformat(),
+                            }
+                        ]
+                    },
+                }
+            ]
+        }
+
+    monkeypatch.setattr(crm_service, "_meta_request", fake_meta_request)
+
+    response = await client.post(
+        "/api/v1/crm/inbox/sync",
+        headers=auth,
+        json={"cursors": {}},
+    )
+
+    assert response.status_code == 200, response.text
+    account_call = next(
+        call for call in calls if call[0] == "/page-linked-100/conversations"
+    )
+    assert account_call[0:3] == (
+        "/page-linked-100/conversations",
+        "page-ig-inbox-token",
+        "GET",
+    )
+    assert account_call[3]["platform"] == "INSTAGRAM"
+    inbox = await client.get("/api/v1/crm/inbox/threads", headers=auth)
+    thread = next(item for item in inbox.json()["items"] if item["account_id"] == account_id)
+    assert thread["channel"] == "instagram"
+    assert thread["participant_name"] == "customer"
+    assert thread["latest_message"] == "Is this available?"
+    reply = await client.post(
+        "/api/v1/crm/inbox/conversations/reply",
+        headers=auth,
+        json={
+            "account_id": account_id,
+            "channel": "instagram",
+            "conversation_key": thread["conversation_key"],
+            "to": thread["participant_id"],
+            "body": "Yes, it is available.",
+        },
+    )
+    assert reply.status_code == 200, reply.text
+    assert reply.json() == {"message_id": "ig-reply-1", "status": "sent"}
+    send_call = next(call for call in calls if call[2] == "POST")
+    assert send_call[0:3] == (
+        "/page-linked-100/messages",
+        "page-ig-inbox-token",
+        "POST",
+    )
+    assert send_call[4]["recipient"] == {"id": "ig-person-1"}

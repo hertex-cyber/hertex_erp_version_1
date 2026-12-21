@@ -7,7 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.crud import tenant_scoped
 from app.core.deps import require_permissions
-from app.core.exceptions import NotFoundError
+from app.core.exceptions import NotFoundError, ValidationError
 from app.core.schemas import Page
 from app.db.session import get_db
 from app.modules.crm.models import (
@@ -49,6 +49,7 @@ from app.modules.crm.schemas import (
     InboxAssignmentRead,
     InboxAssignRequest,
     InboxReplyRequest,
+    InboxSyncRequest,
     LeadConvertRequest,
     LeadConvertResult,
     LeadMergeRequest,
@@ -87,6 +88,9 @@ from app.modules.crm.service import (
     get_scoped,
     handoff_deal,
     lead_score_explanation,
+    like_facebook_post,
+    list_inbox_threads,
+    list_social_account_posts,
     merge_contacts,
     merge_leads,
     pipeline_report,
@@ -98,7 +102,9 @@ from app.modules.crm.service import (
     remind_activity,
     reopen_deal,
     require_tenant,
+    send_meta_inbox_reply,
     send_tracked_email,
+    sync_meta_inbox,
     transition_deal,
     update_commission_status,
 )
@@ -106,6 +112,30 @@ from app.modules.identity.models import User
 from app.modules.integrations.service import send_message
 
 router = APIRouter()
+
+
+@router.get("/inbox/threads", tags=["CRM · Inbox"])
+async def inbox_threads(
+    user: User = Depends(require_permissions("crm.inbox")),
+    db: AsyncSession = Depends(get_db),
+):
+    return await list_inbox_threads(db, tenant_id=require_tenant(user))
+
+
+@router.post("/inbox/sync", tags=["CRM · Inbox"])
+async def sync_inbox(
+    payload: InboxSyncRequest,
+    user: User = Depends(require_permissions("crm.inbox")),
+    db: AsyncSession = Depends(get_db),
+):
+    result = await sync_meta_inbox(
+        db,
+        tenant_id=require_tenant(user),
+        actor_id=user.id,
+        cursors=payload.cursors,
+    )
+    await db.commit()
+    return result
 
 
 @router.post("/leads/{item_id}/rescore", response_model=ScoreFactRead, tags=["CRM · Scoring"])
@@ -396,9 +426,27 @@ async def reply(
     user: User = Depends(require_permissions("crm.inbox.reply")),
     db: AsyncSession = Depends(get_db),
 ):
+    if not payload.body.strip():
+        raise ValidationError("Reply cannot be blank")
+    tenant_id = require_tenant(user)
+    if payload.channel in {"facebook", "instagram"}:
+        if payload.account_id is None or payload.conversation_key is None:
+            raise ValidationError("Select a connected account and inbox conversation")
+        return await send_meta_inbox_reply(
+            db,
+            tenant_id=tenant_id,
+            actor_id=user.id,
+            account_id=payload.account_id,
+            channel=payload.channel,
+            conversation_key=payload.conversation_key,
+            recipient_id=payload.to,
+            body=payload.body,
+        )
+    if payload.channel != "whatsapp":
+        raise ValidationError("Replies are supported for Facebook, Instagram, and WhatsApp")
     message = await send_message(
         db,
-        tenant_id=require_tenant(user),
+        tenant_id=tenant_id,
         channel=payload.channel,
         to=payload.to,
         body=payload.body,
@@ -406,7 +454,12 @@ async def reply(
         module="crm",
         payload={"source": "inbox"},
     )
-    return {"message_id": str(message.id), "status": message.status}
+    delivery = message.payload.get("delivery", {}) if isinstance(message.payload, dict) else {}
+    return {
+        "message_id": str(message.id),
+        "status": message.status,
+        "detail": delivery.get("detail") if isinstance(delivery, dict) else None,
+    }
 
 
 @router.post("/social/posts", response_model=SocialPostRead, status_code=201, tags=["CRM · Social"])
@@ -434,6 +487,39 @@ async def publish_post(
     db: AsyncSession = Depends(get_db),
 ):
     return await publish_social_post(db, user, UUID(item_id))
+
+
+@router.get(
+    "/social/accounts/{account_id}/posts",
+    tags=["CRM · Social"],
+)
+async def list_account_posts(
+    account_id: UUID,
+    limit: int = Query(25, ge=1, le=50),
+    after: str | None = Query(None, max_length=512),
+    user: User = Depends(require_permissions("crm.socialaccount.read")),
+    db: AsyncSession = Depends(get_db),
+):
+    return await list_social_account_posts(
+        db,
+        user,
+        account_id,
+        limit=limit,
+        after=after,
+    )
+
+
+@router.post(
+    "/social/accounts/{account_id}/posts/{external_post_id}/like",
+    tags=["CRM · Social"],
+)
+async def like_account_post(
+    account_id: UUID,
+    external_post_id: str,
+    user: User = Depends(require_permissions("crm.socialpost.publish")),
+    db: AsyncSession = Depends(get_db),
+):
+    return await like_facebook_post(db, user, account_id, external_post_id)
 
 
 @router.post("/outbox/dispatch", tags=["CRM · Outbox"])

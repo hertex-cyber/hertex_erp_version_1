@@ -217,7 +217,7 @@ async def whatsapp_webhook(request: Request, db: AsyncSession = Depends(get_db))
                     provider="whatsapp",
                     event_type="whatsapp.message",
                     external_event_id=str(external_id),
-                    payload=message,
+                    payload={**message, "phone_number_id": str(external_ref or "")},
                     signature_valid=signature_valid,
                 )
                 if event is None or await db.scalar(

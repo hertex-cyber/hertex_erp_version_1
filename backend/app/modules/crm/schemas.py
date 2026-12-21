@@ -649,10 +649,16 @@ class InboxAssignRequest(ORMModel):
     sla_minutes: int = Field(default=60, ge=1, le=10080)
 
 
+class InboxSyncRequest(ORMModel):
+    cursors: dict[str, str] = Field(default_factory=dict)
+
+
 class InboxReplyRequest(ORMModel):
-    body: str = Field(min_length=1)
+    body: str = Field(min_length=1, max_length=2000)
     channel: str = "whatsapp"
     to: str = Field(min_length=1)
+    account_id: Optional[UUID] = None
+    conversation_key: Optional[str] = Field(default=None, max_length=255)
     template: Optional[str] = None
 
 

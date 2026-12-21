@@ -57,6 +57,7 @@ from app.modules.crm.schemas import (
 )
 from app.modules.crm.scoring import rescore_lead
 from app.modules.identity.models import User
+from app.modules.integrations.models import ChannelMessage
 
 CONSENT_POLICY = "2026-11"
 RUBRIC_VERSION = "rubric-v1"
@@ -1250,22 +1251,20 @@ async def approve_social_post(db: AsyncSession, user: User, post_id: UUID) -> So
     return post
 
 
-async def publish_social_post(db: AsyncSession, user: User, post_id: UUID) -> SocialPost:
-    post = await get_scoped(db, SocialPost, post_id, user)
-    if post.status not in {"approved", "scheduled"}:
-        raise ConflictError("Social post must be approved before publishing")
-    if post.external_post_id:
-        raise ConflictError("Social post has already been published")
-    account = await get_scoped(db, SocialAccount, post.account_id, user)
+def _social_access_token(account: SocialAccount, *, operation: str = "using it") -> str:
+    if not account.is_active:
+        raise ValidationError("This social account is inactive")
     if not account.access_token_ciphertext or not account.access_token_nonce or not account.access_token_key_version:
-        raise ValidationError("Connect this social account before publishing")
+        raise ValidationError(f"Connect this social account before {operation}")
     expires_at = account.token_expires_at
     if expires_at and expires_at.tzinfo is None:
         expires_at = expires_at.replace(tzinfo=timezone.utc)
     if expires_at and expires_at <= _now():
-        raise ValidationError("The social connection expired; reconnect the account before publishing")
+        raise ValidationError(
+            f"The social connection expired; reconnect the account before {operation}"
+        )
     try:
-        access_token = decrypt(
+        return decrypt(
             account.access_token_ciphertext,
             account.access_token_nonce,
             account.access_token_key_version,
@@ -1273,14 +1272,143 @@ async def publish_social_post(db: AsyncSession, user: User, post_id: UUID) -> So
     except SecretDecryptionError as exc:
         raise ValidationError("The social token is unreadable; reconnect the account") from exc
 
+
+async def list_social_account_posts(
+    db: AsyncSession,
+    user: User,
+    account_id: UUID,
+    *,
+    limit: int,
+    after: str | None,
+) -> dict[str, Any]:
+    account = await get_scoped(db, SocialAccount, account_id, user)
+    if account.channel not in {"facebook", "instagram"}:
+        raise ValidationError(f"Reading posts is not supported for the {account.channel} channel")
+    token = _social_access_token(account)
     if account.channel == "facebook":
-        if post.media_refs:
-            raise ValidationError("Facebook publishing currently supports text posts only")
-        result = await _meta_publish(
-            f"/{account.external_account_id}/feed",
-            access_token,
-            {"message": post.body},
-        )
+        path = f"/{account.external_account_id}/feed"
+        fields = "id,message,story,full_picture,permalink_url,created_time,likes.summary(true),comments.summary(true)"
+        params = {"fields": fields, "limit": str(limit), "is_published": "true"}
+    else:
+        path = f"/{account.external_account_id}/media"
+        fields = "id,caption,media_type,media_url,thumbnail_url,permalink,timestamp,like_count,comments_count"
+        params = {"fields": fields, "limit": str(limit)}
+    if after:
+        params["after"] = after
+
+    response = await _meta_request(path, token, method="GET", params=params)
+    rows = response.get("data")
+    if not isinstance(rows, list):
+        raise ValidationError("Meta returned an invalid posts response")
+
+    items: list[dict[str, Any]] = []
+    for row in rows:
+        if not isinstance(row, dict) or not isinstance(row.get("id"), str):
+            continue
+        if account.channel == "facebook":
+            likes = row.get("likes") or {}
+            comments = row.get("comments") or {}
+            likes_summary = likes.get("summary") if isinstance(likes, dict) else {}
+            comments_summary = comments.get("summary") if isinstance(comments, dict) else {}
+            items.append(
+                {
+                    "id": row["id"],
+                    "text": row.get("message") or row.get("story") or "",
+                    "media_url": row.get("full_picture"),
+                    "permalink": row.get("permalink_url"),
+                    "created_at": row.get("created_time"),
+                    "media_type": "image" if row.get("full_picture") else None,
+                    "like_count": likes_summary.get("total_count")
+                    if isinstance(likes_summary, dict)
+                    else None,
+                    "comment_count": comments_summary.get("total_count")
+                    if isinstance(comments_summary, dict)
+                    else None,
+                }
+            )
+        else:
+            media_type = row.get("media_type")
+            media_url = row.get("thumbnail_url") if media_type == "VIDEO" else (
+                row.get("media_url") or row.get("thumbnail_url")
+            )
+            items.append(
+                {
+                    "id": row["id"],
+                    "text": row.get("caption") or "",
+                    "media_url": media_url,
+                    "permalink": row.get("permalink"),
+                    "created_at": row.get("timestamp"),
+                    "media_type": media_type,
+                    "like_count": row.get("like_count"),
+                    "comment_count": row.get("comments_count"),
+                }
+            )
+
+    paging = response.get("paging") or {}
+    cursors = paging.get("cursors") if isinstance(paging, dict) else {}
+    next_cursor = cursors.get("after") if isinstance(cursors, dict) else None
+    return {
+        "items": items,
+        "next_cursor": next_cursor if isinstance(next_cursor, str) else None,
+    }
+
+
+async def like_facebook_post(
+    db: AsyncSession,
+    user: User,
+    account_id: UUID,
+    external_post_id: str,
+) -> dict[str, bool]:
+    account = await get_scoped(db, SocialAccount, account_id, user)
+    if account.channel != "facebook":
+        raise ValidationError("Meta does not support liking Instagram posts through this API")
+    if not re.fullmatch(r"\d+_\d+", external_post_id):
+        raise ValidationError("Invalid Facebook post identifier")
+    token = _social_access_token(account)
+    result = await _meta_request(
+        f"/{external_post_id}/likes",
+        token,
+        method="POST",
+    )
+    if result.get("success") is not True:
+        raise ValidationError("Meta did not confirm the Page like")
+    await record_audit(
+        db,
+        user=user,
+        action="like",
+        module="crm",
+        entity="SocialAccount",
+        entity_id=account.id,
+        changes={"external_post_id": external_post_id},
+    )
+    await db.commit()
+    return {"success": True}
+
+
+async def publish_social_post(db: AsyncSession, user: User, post_id: UUID) -> SocialPost:
+    post = await get_scoped(db, SocialPost, post_id, user)
+    if post.status not in {"approved", "scheduled"}:
+        raise ConflictError("Social post must be approved before publishing")
+    if post.external_post_id:
+        raise ConflictError("Social post has already been published")
+    account = await get_scoped(db, SocialAccount, post.account_id, user)
+    access_token = _social_access_token(account, operation="publishing")
+
+    if account.channel == "facebook":
+        if not post.media_refs:
+            result = await _meta_publish(
+                f"/{account.external_account_id}/feed",
+                access_token,
+                {"message": post.body},
+            )
+        elif len(post.media_refs) == 1 and post.media_refs[0].startswith("https://"):
+            result = await _meta_publish(
+                f"/{account.external_account_id}/photos",
+                access_token,
+                {"url": post.media_refs[0], "caption": post.body},
+            )
+        else:
+            raise ValidationError("Facebook publishing supports text or one publicly accessible HTTPS image")
     elif account.channel == "instagram":
         if len(post.media_refs) != 1 or not post.media_refs[0].startswith("https://"):
             raise ValidationError("Instagram publishing needs one publicly accessible HTTPS image URL")
@@ -1358,6 +1486,171 @@ async def _meta_publish(path: str, token: str, payload: dict[str, str]) -> dict[
     return result
 
 
+async def _meta_request(
+    path: str,
+    token: str,
+    *,
+    method: str,
+    params: dict[str, str] | None = None,
+    json_body: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    url = f"https://graph.facebook.com/{settings.META_GRAPH_API_VERSION}/{path.lstrip('/')}"
+    try:
+        async with httpx.AsyncClient(timeout=20) as client:
+            response = await client.request(
+                method,
+                url,
+                headers={"Authorization": f"Bearer {token}"},
+                params=params,
+                json=json_body,
+            )
+    except httpx.HTTPError as exc:
+        raise ValidationError("Meta is unavailable; try again later") from exc
+    if not response.is_success:
+        try:
+            error_response = response.json()
+        except ValueError:
+            error_response = {}
+        provider_error = error_response.get("error") if isinstance(error_response, dict) else None
+        if isinstance(provider_error, dict):
+            message = provider_error.get("message")
+            code = provider_error.get("code")
+            if isinstance(message, str) and message.strip():
+                detail = re.sub(r"\s+", " ", message).strip()[:300]
+                code_label = f" (code {code})" if isinstance(code, (int, str)) else ""
+                raise ValidationError(f"Meta rejected the request{code_label}: {detail}")
+        raise ValidationError("Meta rejected the request. Check the connected account's permissions.")
+    try:
+        result = response.json()
+    except ValueError as exc:
+        raise ValidationError("Meta returned an invalid response") from exc
+    if not isinstance(result, dict) or result.get("error"):
+        raise ValidationError("Meta returned an error while processing the request")
+    return result
+
+
+async def send_meta_inbox_reply(
+    db: AsyncSession,
+    *,
+    tenant_id: UUID,
+    actor_id: UUID,
+    account_id: UUID,
+    channel: str,
+    conversation_key: str,
+    recipient_id: str,
+    body: str,
+) -> dict[str, str]:
+    account = await db.scalar(
+        select(SocialAccount).where(
+            SocialAccount.id == account_id,
+            SocialAccount.tenant_id == tenant_id,
+            SocialAccount.channel.in_(("facebook", "instagram")),
+            SocialAccount.is_active.is_(True),
+        )
+    )
+    if account is None:
+        raise NotFoundError("Connected Meta account not found")
+    if account.channel != channel:
+        raise ValidationError("The selected account does not match this channel")
+
+    expected_key = (
+        f"{account.channel}:{account.external_account_id}:{recipient_id}"
+    )
+    if conversation_key != expected_key:
+        raise ForbiddenError("The recipient does not belong to this conversation")
+
+    assignment = await db.scalar(
+        select(InboxAssignment).where(
+            InboxAssignment.tenant_id == tenant_id,
+            InboxAssignment.conversation_key == conversation_key,
+        )
+    )
+    if assignment is None:
+        raise NotFoundError("Inbox conversation not found; sync the inbox and try again")
+
+    latest_inbound = await db.scalar(
+        select(SocialMessage)
+        .where(
+            SocialMessage.tenant_id == tenant_id,
+            SocialMessage.account_id == account.id,
+            SocialMessage.direction == "inbound",
+            SocialMessage.author_external_id == recipient_id,
+        )
+        .order_by(SocialMessage.posted_at.desc())
+        .limit(1)
+    )
+    if latest_inbound is None:
+        raise ForbiddenError("The customer must message this account before you can reply")
+    latest_inbound_at = latest_inbound.posted_at
+    if latest_inbound_at.tzinfo is None:
+        latest_inbound_at = latest_inbound_at.replace(tzinfo=timezone.utc)
+    if latest_inbound_at < _now() - timedelta(hours=24):
+        raise ForbiddenError(
+            "Meta only allows replies within 24 hours of the customer's latest message"
+        )
+
+    token = _social_access_token(account, operation="replying to inbox messages")
+    metadata = account.provider_metadata if isinstance(account.provider_metadata, dict) else {}
+    page_id = (
+        account.external_account_id
+        if account.channel == "facebook"
+        else str(metadata.get("facebook_page_id") or "")
+    )
+    if not page_id:
+        raise ValidationError("The Instagram account is missing its linked Facebook Page")
+
+    response = await _meta_request(
+        f"/{page_id}/messages",
+        token,
+        method="POST",
+        json_body={
+            "recipient": {"id": recipient_id},
+            "messaging_type": "RESPONSE",
+            "message": {"text": body.strip()},
+        },
+    )
+    external_message_id = response.get("message_id")
+    if not isinstance(external_message_id, (str, int)) or not str(external_message_id):
+        raise ValidationError("Meta did not confirm that the reply was sent")
+    external_message_id = str(external_message_id)
+
+    existing = await db.scalar(
+        select(SocialMessage.id).where(
+            SocialMessage.tenant_id == tenant_id,
+            SocialMessage.account_id == account.id,
+            SocialMessage.external_message_id == external_message_id,
+        )
+    )
+    if existing is None:
+        db.add(
+            SocialMessage(
+                tenant_id=tenant_id,
+                created_by_id=actor_id,
+                account_id=account.id,
+                external_message_id=external_message_id,
+                direction="outbound",
+                author_external_id=account.external_account_id,
+                body=body.strip(),
+                posted_at=_now(),
+                payload={
+                    "conversation_id": latest_inbound.payload.get("conversation_id")
+                    if isinstance(latest_inbound.payload, dict)
+                    else None,
+                    "participant_id": recipient_id,
+                    "participant_name": (
+                        latest_inbound.payload.get("participant_name")
+                        if isinstance(latest_inbound.payload, dict)
+                        else None
+                    ),
+                    "source": "inbox_reply",
+                },
+            )
+        )
+    assignment.external_ref = external_message_id
+    await db.commit()
+    return {"message_id": external_message_id, "status": "sent"}
+
+
 async def assign_inbox_conversation(
     db: AsyncSession,
     *,
@@ -1405,6 +1698,391 @@ async def assign_inbox_conversation(
         extra={"correlation_id": get_correlation_id(), "tenant_id": str(tenant_id)},
     )
     return assignment
+
+
+def _parse_meta_inbox_datetime(value: Any) -> datetime:
+    if isinstance(value, str):
+        try:
+            parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+            return parsed.replace(tzinfo=timezone.utc) if parsed.tzinfo is None else parsed
+        except ValueError:
+            pass
+    return _now()
+
+
+async def sync_meta_inbox(
+    db: AsyncSession,
+    *,
+    tenant_id: UUID,
+    actor_id: UUID,
+    cursors: dict[str, str],
+) -> dict[str, Any]:
+    accounts = list(
+        (
+            await db.scalars(
+                select(SocialAccount)
+                .where(
+                    SocialAccount.tenant_id == tenant_id,
+                    SocialAccount.channel.in_(("facebook", "instagram")),
+                    SocialAccount.is_active.is_(True),
+                )
+                .order_by(SocialAccount.created_at.asc())
+            )
+        ).all()
+    )
+    results: list[dict[str, Any]] = []
+    next_cursors: dict[str, str] = {}
+    for account in accounts:
+        account_id = str(account.id)
+        result: dict[str, Any] = {
+            "account_id": account_id,
+            "channel": account.channel,
+            "account_name": account.display_name or account.channel.title(),
+            "conversations": 0,
+            "messages_added": 0,
+        }
+        cursor = cursors.get(account_id)
+        if cursor:
+            next_cursors[account_id] = cursor
+        if not account.access_token_ciphertext:
+            result["error"] = "Reconnect this account before syncing conversations."
+            results.append(result)
+            continue
+        try:
+            token = decrypt(
+                account.access_token_ciphertext,
+                account.access_token_nonce or b"",
+                account.access_token_key_version or 0,
+            )
+        except SecretDecryptionError:
+            result["error"] = "This account token cannot be decrypted; reconnect the account."
+            results.append(result)
+            continue
+        if account.token_expires_at and account.token_expires_at <= _now():
+            result["error"] = "This account token has expired; reconnect the account."
+            results.append(result)
+            continue
+
+        page_id = (
+            account.external_account_id
+            if account.channel == "facebook"
+            else str((account.provider_metadata or {}).get("facebook_page_id") or "")
+        )
+        if not page_id:
+            result["error"] = "The Instagram account is missing its linked Facebook Page."
+            results.append(result)
+            continue
+
+        params = {
+            "platform": "MESSENGER" if account.channel == "facebook" else "INSTAGRAM",
+            "fields": (
+                "id,updated_time,participants,messages.limit(20)"
+                "{id,from,to,message,created_time}"
+            ),
+            "limit": "50",
+        }
+        if cursor:
+            params["after"] = cursor
+        try:
+            response = await _meta_request(
+                f"/{page_id}/conversations",
+                token,
+                method="GET",
+                params=params,
+            )
+        except ValidationError as exc:
+            result["error"] = exc.detail
+            results.append(result)
+            continue
+
+        conversations = response.get("data")
+        if not isinstance(conversations, list):
+            conversations = []
+        result["conversations"] = len(conversations)
+        own_ids = {account.external_account_id, page_id}
+        for conversation in conversations:
+            if not isinstance(conversation, dict):
+                continue
+            conversation_id = conversation.get("id")
+            if not isinstance(conversation_id, str) or not conversation_id:
+                continue
+            messages_edge = conversation.get("messages")
+            thread_messages = (
+                messages_edge.get("data", [])
+                if isinstance(messages_edge, dict)
+                else []
+            )
+            if not isinstance(thread_messages, list):
+                thread_messages = []
+            participants_edge = conversation.get("participants")
+            participants = (
+                participants_edge.get("data", [])
+                if isinstance(participants_edge, dict)
+                else []
+            )
+            participant_id = None
+            participant_name = None
+            for participant in participants:
+                if not isinstance(participant, dict):
+                    continue
+                candidate_id = participant.get("id")
+                if candidate_id and str(candidate_id) not in own_ids:
+                    participant_id = str(candidate_id)
+                    participant_name = participant.get("name") or participant.get("username")
+                    break
+            if not participant_id:
+                for message in thread_messages:
+                    if not isinstance(message, dict):
+                        continue
+                    sender = message.get("from")
+                    sender_id = sender.get("id") if isinstance(sender, dict) else None
+                    if sender_id and str(sender_id) not in own_ids:
+                        participant_id = str(sender_id)
+                        participant_name = sender.get("name") or sender.get("username")
+                        break
+            participant_id = participant_id or conversation_id
+            conversation_key = (
+                f"{account.channel}:{account.external_account_id}:{participant_id}"
+            )
+            latest_message_id = None
+            latest_message_at = None
+            message_ids = [
+                str(message["id"])
+                for message in thread_messages
+                if isinstance(message, dict) and message.get("id")
+            ]
+            existing_ids = set()
+            if message_ids:
+                existing_ids = set(
+                    (
+                        await db.scalars(
+                            select(SocialMessage.external_message_id).where(
+                                SocialMessage.tenant_id == tenant_id,
+                                SocialMessage.account_id == account.id,
+                                SocialMessage.external_message_id.in_(message_ids),
+                            )
+                        )
+                    ).all()
+                )
+            for message in thread_messages:
+                if not isinstance(message, dict) or not message.get("id"):
+                    continue
+                external_message_id = str(message["id"])
+                sender = message.get("from")
+                sender_id = sender.get("id") if isinstance(sender, dict) else None
+                direction = "outbound" if sender_id and str(sender_id) in own_ids else "inbound"
+                posted_at = _parse_meta_inbox_datetime(message.get("created_time"))
+                if latest_message_at is None or posted_at >= latest_message_at:
+                    latest_message_id = external_message_id
+                    latest_message_at = posted_at
+                if external_message_id in existing_ids:
+                    continue
+                body = message.get("message")
+                attachments = message.get("attachments")
+                if not body and attachments:
+                    body = "Attachment or non-text message"
+                db.add(
+                    SocialMessage(
+                        tenant_id=tenant_id,
+                        created_by_id=actor_id,
+                        account_id=account.id,
+                        external_message_id=external_message_id,
+                        direction=direction,
+                        author_external_id=str(sender_id) if sender_id else None,
+                        body=str(body or ""),
+                        posted_at=posted_at,
+                        payload={
+                            "conversation_id": conversation_id,
+                            "participant_id": participant_id,
+                            "participant_name": participant_name,
+                            "source": "meta_sync",
+                        },
+                    )
+                )
+                existing_ids.add(external_message_id)
+                result["messages_added"] += 1
+            assignment = await db.scalar(
+                select(InboxAssignment).where(
+                    InboxAssignment.tenant_id == tenant_id,
+                    InboxAssignment.conversation_key == conversation_key,
+                )
+            )
+            if assignment is None:
+                db.add(
+                    InboxAssignment(
+                        tenant_id=tenant_id,
+                        created_by_id=actor_id,
+                        conversation_key=conversation_key,
+                        channel=account.channel,
+                        external_ref=latest_message_id,
+                    )
+                )
+            elif latest_message_id:
+                assignment.external_ref = latest_message_id
+
+        paging = response.get("paging") or {}
+        page_cursors = paging.get("cursors") if isinstance(paging, dict) else {}
+        after = page_cursors.get("after") if isinstance(page_cursors, dict) else None
+        if isinstance(after, str) and after and after != cursor:
+            next_cursors[account_id] = after
+        else:
+            next_cursors.pop(account_id, None)
+        account.last_sync_at = _now()
+        results.append(result)
+
+    return {
+        "accounts": results,
+        "next_cursors": next_cursors,
+        "has_more": bool(next_cursors),
+    }
+
+
+async def list_inbox_threads(db: AsyncSession, *, tenant_id: UUID) -> dict[str, Any]:
+    social_rows = (
+        await db.execute(
+            select(SocialMessage, SocialAccount)
+            .join(SocialAccount, SocialAccount.id == SocialMessage.account_id)
+            .where(
+                SocialMessage.tenant_id == tenant_id,
+                SocialAccount.is_active.is_(True),
+            )
+            .order_by(SocialMessage.posted_at.desc())
+            .limit(5000)
+        )
+    ).all()
+    whatsapp_accounts = list(
+        (
+            await db.scalars(
+                select(SocialAccount)
+                .where(
+                    SocialAccount.tenant_id == tenant_id,
+                    SocialAccount.channel == "whatsapp",
+                    SocialAccount.is_active.is_(True),
+                )
+                .order_by(SocialAccount.created_at.asc())
+            )
+        ).all()
+    )
+    whatsapp_by_id = {item.external_account_id: item for item in whatsapp_accounts}
+    default_whatsapp = whatsapp_accounts[0] if whatsapp_accounts else None
+    whatsapp_rows = list(
+        (
+            await db.scalars(
+                select(ChannelMessage)
+                .where(
+                    ChannelMessage.tenant_id == tenant_id,
+                    ChannelMessage.channel == "whatsapp",
+                )
+                .order_by(ChannelMessage.sent_at.desc(), ChannelMessage.created_at.desc())
+                .limit(5000)
+            )
+        ).all()
+    )
+    assignments = list(
+        (
+            await db.scalars(
+                select(InboxAssignment).where(InboxAssignment.tenant_id == tenant_id)
+            )
+        ).all()
+    )
+    assignments_by_key = {item.conversation_key: item for item in assignments}
+    conversations: dict[str, dict[str, Any]] = {}
+
+    def add_message(
+        *,
+        key: str,
+        channel: str,
+        account_id: UUID | None,
+        account_name: str,
+        participant_id: str,
+        participant_name: str | None,
+        message_id: str,
+        direction: str,
+        body: str,
+        posted_at: datetime,
+        delivery_status: str | None = None,
+    ) -> None:
+        thread = conversations.setdefault(
+            key,
+            {
+                "conversation_key": key,
+                "channel": channel,
+                "account_id": account_id,
+                "account_name": account_name,
+                "participant_id": participant_id,
+                "participant_name": participant_name,
+                "messages": [],
+            },
+        )
+        if participant_name and not thread["participant_name"]:
+            thread["participant_name"] = participant_name
+        thread["messages"].append(
+            {
+                "id": message_id,
+                "direction": direction,
+                "body": body or "Attachment or non-text message",
+                "posted_at": posted_at,
+                "delivery_status": delivery_status,
+            }
+        )
+
+    for message, account in social_rows:
+        payload = message.payload if isinstance(message.payload, dict) else {}
+        participant_id = str(
+            payload.get("participant_id") or message.author_external_id or
+            payload.get("conversation_id") or "unknown"
+        )
+        key = f"{account.channel}:{account.external_account_id}:{participant_id}"
+        add_message(
+            key=key,
+            channel=account.channel,
+            account_id=account.id,
+            account_name=account.display_name or account.channel.title(),
+            participant_id=participant_id,
+            participant_name=payload.get("participant_name"),
+            message_id=message.external_message_id,
+            direction=message.direction,
+            body=message.body or "",
+            posted_at=message.posted_at,
+        )
+
+    for message in whatsapp_rows:
+        payload = message.payload if isinstance(message.payload, dict) else {}
+        phone_number_id = str(payload.get("phone_number_id") or "")
+        account = whatsapp_by_id.get(phone_number_id) or default_whatsapp
+        account_ref = account.external_account_id if account else phone_number_id or "unknown"
+        phone = message.contact_phone or "unknown"
+        key = f"whatsapp:{account_ref}:{phone}"
+        text = payload.get("body")
+        if not text:
+            text = (payload.get("text") or {}).get("body") if isinstance(payload.get("text"), dict) else ""
+        add_message(
+            key=key,
+            channel="whatsapp",
+            account_id=account.id if account else None,
+            account_name=account.display_name if account else "WhatsApp",
+            participant_id=phone,
+            participant_name=message.contact_name,
+            message_id=message.external_id or str(message.id),
+            direction=message.direction,
+            body=str(text or ""),
+            posted_at=message.sent_at or message.created_at,
+            delivery_status=message.status if message.direction == "outbound" else None,
+        )
+
+    items = []
+    for key, thread in conversations.items():
+        messages = sorted(thread["messages"], key=lambda item: item["posted_at"])
+        assignment = assignments_by_key.get(key)
+        thread["message_count"] = len(messages)
+        thread["latest_message"] = messages[-1]["body"] if messages else ""
+        thread["latest_message_at"] = messages[-1]["posted_at"] if messages else None
+        thread["messages"] = messages[-50:]
+        thread["status"] = assignment.status if assignment else "open"
+        thread["assignee_id"] = assignment.assignee_id if assignment else None
+        items.append(thread)
+    items.sort(key=lambda item: item["latest_message_at"] or _now(), reverse=True)
+    return {"items": items, "total": len(items)}
 
 
 async def lead_score_explanation(db: AsyncSession, user: User, lead_id: UUID) -> dict[str, Any]:

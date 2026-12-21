@@ -77,6 +77,15 @@ async def test_whatsapp_webhook_links_inbound_message_to_lead(client, auth, monk
     )
     assert stored["module"] == "crm"
 
+    inbox = await client.get("/api/v1/crm/inbox/threads", headers=auth)
+    assert inbox.status_code == 200, inbox.text
+    whatsapp_thread = next(
+        item
+        for item in inbox.json()["items"]
+        if item["channel"] == "whatsapp" and item["participant_id"] == phone
+    )
+    assert whatsapp_thread["messages"][0]["body"] == "Please send a quotation"
+
     refreshed = await client.get(f"/api/v1/crm/leads/{lead_id}", headers=auth)
     assert refreshed.status_code == 200
     assert refreshed.json()["status"] == "contacted"
