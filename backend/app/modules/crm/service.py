@@ -1748,6 +1748,11 @@ async def calculate_commissions_for_deal(
 ) -> list[Commission]:
     if not deal.owner_id or (deal.amount or Decimal("0")) <= 0:
         return []
+    from app.modules.crm.incentives import calculate_plan_commissions
+
+    plan_commissions = await calculate_plan_commissions(db, tenant_id, deal)
+    if plan_commissions is not None:
+        return plan_commissions
     today = _now().date()
     rules = list(
         (
@@ -1840,41 +1845,9 @@ async def reverse_commissions_for_deal(
 async def update_commission_status(
     db: AsyncSession, user: User, commission_id: UUID, request: CommissionApproveRequest
 ) -> Commission:
-    commission = await get_scoped(db, Commission, commission_id, user)
-    transitions = {
-        "approved": {"pending"},
-        "paid": {"approved"},
-        "reversed": {"pending", "approved", "paid"},
-    }
-    target = request.status
-    if target not in transitions:
-        raise ValidationError("Unknown commission status")
-    if commission.status == target:
-        return commission
-    if commission.status not in transitions[target]:
-        raise ConflictError(f"Cannot move commission from {commission.status} to {target}")
-    now = _now()
-    commission.status = target
-    if target == "approved":
-        commission.approved_by_id = user.id
-        commission.approved_at = now
-    elif target == "paid":
-        commission.paid_at = now
-    elif target == "reversed":
-        commission.reversed_at = now
-        commission.reversal_reason = request.reason
-    await record_audit(
-        db,
-        user=user,
-        action=target,
-        module="crm",
-        entity="Commission",
-        entity_id=commission.id,
-        changes={"status": target, "reason": request.reason},
-    )
-    await db.commit()
-    await db.refresh(commission)
-    return commission
+    from app.modules.crm.incentives import update_commission_status_new
+
+    return await update_commission_status_new(db, user, commission_id, request)
 
 
 async def complete_activity(

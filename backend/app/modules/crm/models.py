@@ -114,8 +114,8 @@ class Commission(TenantBaseModel):
         ),
     )
 
-    deal_id: Mapped[UUID] = mapped_column(
-        PGUUID(as_uuid=True), ForeignKey("crm_deals.id", ondelete="CASCADE"), nullable=False, index=True
+    deal_id: Mapped[Optional[UUID]] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("crm_deals.id", ondelete="CASCADE"), nullable=True, index=True
     )
     owner_id: Mapped[Optional[UUID]] = mapped_column(
         PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True
@@ -124,6 +124,43 @@ class Commission(TenantBaseModel):
         PGUUID(as_uuid=True),
         ForeignKey("crm_commission_rules.id", ondelete="SET NULL"),
         nullable=True,
+    )
+    plan_version_id: Mapped[Optional[UUID]] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey("crm_commission_plan_versions.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    commission_event_id: Mapped[Optional[UUID]] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey("crm_commission_events.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    parent_commission_id: Mapped[Optional[UUID]] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey("crm_commissions.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    payout_batch_id: Mapped[Optional[UUID]] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey("crm_commission_payout_batches.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    event_type: Mapped[str] = mapped_column(
+        String(40), default="deal_won", server_default=text("'deal_won'"), nullable=False, index=True
+    )
+    event_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True, index=True)
+    basis_type: Mapped[str] = mapped_column(
+        String(30), default="booked", server_default=text("'booked'"), nullable=False
+    )
+    currency: Mapped[str] = mapped_column(
+        String(10), default="INR", server_default=text("'INR'"), nullable=False, index=True
+    )
+    split_pct: Mapped[Decimal] = mapped_column(
+        Numeric(7, 4), default=100, server_default=text("100"), nullable=False
     )
     territory_id: Mapped[Optional[UUID]] = mapped_column(
         PGUUID(as_uuid=True), ForeignKey("crm_territories.id", ondelete="SET NULL"), nullable=True

@@ -777,14 +777,23 @@ class CommissionRuleRead(CommissionRuleBase):
 
 class CommissionRead(ORMModel):
     id: UUID
-    deal_id: UUID
+    deal_id: Optional[UUID] = None
     owner_id: Optional[UUID] = None
     rule_id: Optional[UUID] = None
+    plan_version_id: Optional[UUID] = None
+    commission_event_id: Optional[UUID] = None
+    parent_commission_id: Optional[UUID] = None
+    payout_batch_id: Optional[UUID] = None
     territory_id: Optional[UUID] = None
     basis_amount: Decimal
     rate_pct: Decimal
     commission_amount: Decimal
     status: str
+    event_type: str = "deal_won"
+    event_date: Optional[date] = None
+    basis_type: str = "booked"
+    currency: str = "INR"
+    split_pct: Decimal = Decimal("100")
     approved_by_id: Optional[UUID] = None
     approved_at: Optional[datetime] = None
     paid_at: Optional[datetime] = None
@@ -795,7 +804,9 @@ class CommissionRead(ORMModel):
 
 
 class CommissionApproveRequest(ORMModel):
-    status: str = Field(pattern="^(approved|paid|reversed)$")
+    status: str = Field(
+        pattern="^(calculated|pending|approved|payable|paid|reversed)$"
+    )
     reason: Optional[str] = None
 
 

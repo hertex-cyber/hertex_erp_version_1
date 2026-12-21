@@ -10,6 +10,8 @@ from app.core.crud import build_crud_router
 from app.modules.crm.assignment_router import router as assignment_router
 from app.modules.crm.customer_lifecycle_router import router as customer_lifecycle_router
 from app.modules.crm.forecasting_router import router as forecasting_router
+from app.modules.crm.incentives import _rule_create_guard, _rule_update_guard
+from app.modules.crm.incentives_router import router as incentives_router
 from app.modules.crm.intake_router import router as intake_router
 from app.modules.crm.journey_router import router as journey_router
 from app.modules.crm.journeys import (
@@ -117,6 +119,7 @@ router.include_router(assignment_router)
 router.include_router(journey_router)
 router.include_router(customer_lifecycle_router)
 router.include_router(forecasting_router)
+router.include_router(incentives_router)
 
 
 def _include(*args, **kwargs):
@@ -551,6 +554,8 @@ _include(
     entity="CommissionRule",
     search_fields=("name",),
     filter_fields=("territory_id", "owner_id"),
+    create_guard=_rule_create_guard,
+    update_guard=_rule_update_guard,
 )
 
 _include(
