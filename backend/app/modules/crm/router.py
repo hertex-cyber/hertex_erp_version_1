@@ -9,6 +9,7 @@ from sqlalchemy.orm import selectinload
 from app.core.crud import build_crud_router
 from app.modules.crm.assignment_router import router as assignment_router
 from app.modules.crm.customer_lifecycle_router import router as customer_lifecycle_router
+from app.modules.crm.forecasting_router import router as forecasting_router
 from app.modules.crm.intake_router import router as intake_router
 from app.modules.crm.journey_router import router as journey_router
 from app.modules.crm.journeys import (
@@ -104,6 +105,7 @@ from app.modules.crm.service import (
     enroll_journeys,
     lead_context,
     require_tenant,
+    validate_deal_mutation,
 )
 from app.modules.crm.workflow_router import router as workflow_router
 from app.modules.identity.models import User
@@ -114,6 +116,7 @@ router.include_router(intake_router)
 router.include_router(assignment_router)
 router.include_router(journey_router)
 router.include_router(customer_lifecycle_router)
+router.include_router(forecasting_router)
 
 
 def _include(*args, **kwargs):
@@ -226,8 +229,8 @@ async def _after_contact_update(
     await db.refresh(obj)
 
 
-async def _after_deal_create(
-    db: AsyncSession, user: User, obj: Deal, data: dict[str, Any], request: Request
+async def _finalize_deal(
+    db: AsyncSession, user: User, obj: Deal
 ) -> None:
     obj.weighted_amount = (
         (Decimal(obj.amount or 0) * Decimal(obj.probability or 0) / Decimal(100))
@@ -246,10 +249,18 @@ async def _after_deal_create(
     await db.refresh(obj)
 
 
+async def _after_deal_create(
+    db: AsyncSession, user: User, obj: Deal, data: dict[str, Any], request: Request
+) -> None:
+    await validate_deal_mutation(db, user, obj, data, creating=True)
+    await _finalize_deal(db, user, obj)
+
+
 async def _after_deal_update(
     db: AsyncSession, user: User, obj: Deal, data: dict[str, Any], request: Request
 ) -> None:
-    await _after_deal_create(db, user, obj, data, request)
+    await validate_deal_mutation(db, user, obj, data)
+    await _finalize_deal(db, user, obj)
 
 
 _include(

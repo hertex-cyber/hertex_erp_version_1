@@ -207,7 +207,7 @@ class DealBase(ORMModel):
     stage: str = "qualification"
     stage_id: Optional[UUID] = None
     amount: Decimal = Decimal("0")
-    probability: int = 20
+    probability: int = Field(default=20, ge=0, le=100)
     expected_close_date: Optional[date] = None
     next_step: Optional[str] = None
     next_step_due: Optional[date] = None
@@ -228,7 +228,7 @@ class DealUpdate(ORMModel):
     stage: Optional[str] = None
     stage_id: Optional[UUID] = None
     amount: Optional[Decimal] = None
-    probability: Optional[int] = None
+    probability: Optional[int] = Field(default=None, ge=0, le=100)
     expected_close_date: Optional[date] = None
     next_step: Optional[str] = None
     next_step_due: Optional[date] = None
@@ -477,6 +477,8 @@ class DealStageRequest(ORMModel):
     reason: Optional[str] = None
     next_step: Optional[str] = None
     next_step_due: Optional[date] = None
+    expected_close_date: Optional[date] = None
+    probability: Optional[int] = Field(default=None, ge=0, le=100)
 
 
 class LeadMergeRequest(ORMModel):

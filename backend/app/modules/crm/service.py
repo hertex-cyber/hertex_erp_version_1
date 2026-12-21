@@ -1,7 +1,7 @@
 import hashlib
 import logging
 import re
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any, Optional
 from uuid import UUID, uuid4
@@ -709,6 +709,90 @@ async def convert_lead(
     }
 
 
+def validate_deal_probability(probability: int, *, is_won: bool = False, is_lost: bool = False) -> None:
+    if probability < 0 or probability > 100:
+        raise ValidationError("Deal probability must be between 0 and 100")
+    if is_won and probability != 100:
+        raise ValidationError("Won deals must have probability 100")
+    if is_lost and probability != 0:
+        raise ValidationError("Lost deals must have probability 0")
+
+
+def validate_deal_close_dates(deal: Deal, *, previous_close_date: Optional[date] = None) -> None:
+    if deal.expected_close_date and deal.next_step_due and deal.next_step_due > deal.expected_close_date:
+        raise ValidationError("Next step due date cannot be after the expected close date")
+    if (deal.won_at or deal.lost_at) and deal.expected_close_date and previous_close_date != deal.expected_close_date:
+        raise ValidationError("Expected close date cannot change after a deal is closed")
+
+
+async def validate_deal_mutation(
+    db: AsyncSession,
+    user: User,
+    deal: Deal,
+    data: dict[str, Any],
+    *,
+    previous_close_date: Optional[date] = None,
+    creating: bool = False,
+) -> None:
+    if "probability" in data and data["probability"] is not None:
+        validate_deal_probability(int(data["probability"]))
+    if deal.won_at is not None:
+        if int(deal.probability or 0) != 100:
+            raise ValidationError("Won deals must have probability 100")
+        if "stage" in data or "stage_id" in data:
+            raise ValidationError("Cannot change the stage of a closed deal; reopen it first")
+        if "expected_close_date" in data:
+            raise ValidationError("Expected close date cannot change after a deal is closed")
+    if deal.lost_at is not None:
+        if int(deal.probability or 0) != 0:
+            raise ValidationError("Lost deals must have probability 0")
+        if "stage" in data or "stage_id" in data:
+            raise ValidationError("Cannot change the stage of a closed deal; reopen it first")
+        if "expected_close_date" in data:
+            raise ValidationError("Expected close date cannot change after a deal is closed")
+    if deal.won_at is None and deal.lost_at is None:
+        if data.get("stage") in {"won", "lost"}:
+            raise ValidationError("Use the win or lose action to close a deal")
+        target_stage: Optional[Stage] = None
+        if data.get("stage_id") is not None:
+            target_stage = await db.scalar(
+                select(Stage).where(
+                    Stage.id == data["stage_id"],
+                    Stage.tenant_id == require_tenant(user),
+                )
+            )
+        elif data.get("stage") is not None:
+            target_stage = await db.scalar(
+                select(Stage).where(
+                    Stage.code == data["stage"],
+                    Stage.tenant_id == require_tenant(user),
+                )
+            )
+        if target_stage is not None:
+            if target_stage.is_won or target_stage.is_lost:
+                raise ValidationError("Use the win or lose action to close a deal")
+            if not creating:
+                current_stage = await db.scalar(
+                    select(Stage).where(
+                        Stage.code == deal.stage,
+                        Stage.tenant_id == require_tenant(user),
+                    )
+                )
+                if (
+                    current_stage is not None
+                    and target_stage.code != current_stage.code
+                    and target_stage.sequence <= current_stage.sequence
+                ):
+                    raise ValidationError("Deals can only move forward to a later stage")
+            if data.get("probability") is None:
+                deal.probability = target_stage.probability_default
+            elif not creating and int(data["probability"]) != target_stage.probability_default:
+                raise ValidationError("Stage probability must match the target stage default")
+            deal.stage = target_stage.code
+            deal.stage_id = target_stage.id
+    validate_deal_close_dates(deal, previous_close_date=previous_close_date)
+
+
 async def transition_deal(
     db: AsyncSession,
     user: User,
@@ -734,7 +818,17 @@ async def transition_deal(
             select(Stage).where(Stage.tenant_id == require_tenant(user), Stage.code == request.stage)
         )
 
+    previous_close_date = deal.expected_close_date
+    if request.expected_close_date is not None and (deal.won_at or deal.lost_at):
+        raise ValidationError("Expected close date cannot change after a deal is closed")
+    if request.expected_close_date is not None:
+        deal.expected_close_date = request.expected_close_date
+    if request.probability is not None:
+        validate_deal_probability(request.probability)
+
     if action == "win":
+        if request.probability is not None and request.probability != 100:
+            raise ValidationError("Won deals must have probability 100")
         if (deal.amount or Decimal("0")) <= 0:
             raise ValidationError("A deal needs an amount greater than zero before it can be won")
         if await _count_deal_activities(db, require_tenant(user), deal) < 1:
@@ -751,6 +845,8 @@ async def transition_deal(
         deal.won_event_id = f"deal.won:{deal.id}"
         event_type = "deal.won"
     elif action == "lose":
+        if request.probability is not None and request.probability != 0:
+            raise ValidationError("Lost deals must have probability 0")
         if not (request.reason or "").strip():
             raise ValidationError("A lost reason is required")
         stage = stage or await db.scalar(
@@ -776,6 +872,8 @@ async def transition_deal(
         )
         if current and stage.sequence <= current.sequence:
             raise ValidationError("Deals can only move forward to a later stage")
+        if request.probability is not None and request.probability != stage.probability_default:
+            raise ValidationError("Stage probability must match the target stage default")
         deal.stage = stage.code
         deal.stage_id = stage.id
         deal.probability = stage.probability_default
@@ -785,6 +883,7 @@ async def transition_deal(
         deal.next_step = request.next_step
     if request.next_step_due:
         deal.next_step_due = request.next_step_due
+    validate_deal_close_dates(deal, previous_close_date=previous_close_date)
     deal.weighted_amount = (Decimal(deal.amount or 0) * Decimal(deal.probability or 0) / Decimal(100)).quantize(Decimal("0.01"))
 
     if deal.lead_id:
