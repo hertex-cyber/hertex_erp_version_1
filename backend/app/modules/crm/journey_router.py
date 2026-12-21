@@ -108,6 +108,7 @@ async def enroll_journey_endpoint(
         lead_id=payload.lead_id,
         contact_id=payload.contact_id,
         deal_id=payload.deal_id,
+        customer_id=payload.customer_id,
     )
 
 

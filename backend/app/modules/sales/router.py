@@ -37,6 +37,11 @@ from app.modules.sales.schemas import (
     SalesOrderRead,
     SalesOrderUpdate,
 )
+from app.modules.sales.service import (
+    find_customer_by_identity,
+    normalize_customer_email,
+    normalize_customer_gstin,
+)
 from app.modules.settings.numbering import commit as commit_number
 from app.modules.settings.numbering import document_number
 
@@ -46,6 +51,67 @@ router = APIRouter(prefix="/sales")
 def _include(**kwargs):
     child, _ = build_crud_router(module="sales", **kwargs)
     router.include_router(child)
+
+
+def _normalize_customer_payload(data: dict) -> dict:
+    if "name" in data and data["name"] is not None:
+        data["name"] = data["name"].strip()
+    if "email" in data:
+        data["email"] = normalize_customer_email(data["email"]) or None
+    if "phone" in data and data["phone"] is not None:
+        data["phone"] = data["phone"].strip() or None
+    if "gstin" in data:
+        data["gstin"] = normalize_customer_gstin(data["gstin"]) or None
+    return data
+
+
+async def _assert_unique_customer(
+    db: AsyncSession, user: User, data: dict, *, exclude_id=None
+) -> None:
+    if user.tenant_id is None:
+        return
+    existing = await find_customer_by_identity(
+        db,
+        user.tenant_id,
+        email=data.get("email"),
+        phone=data.get("phone"),
+        gstin=data.get("gstin"),
+        name=data.get("name"),
+        exclude_id=exclude_id,
+    )
+    if existing is not None:
+        raise ConflictError(
+            "A customer with the same canonical identity already exists",
+            extra={"duplicate_customer_id": str(existing.id)},
+        )
+
+
+async def _customer_create_guard(db: AsyncSession, user: User, data: dict) -> None:
+    await _assert_unique_customer(db, user, data)
+
+
+async def _customer_update_guard(db: AsyncSession, user: User, item_id, data: dict) -> None:
+    raw = data if isinstance(data, dict) else {}
+    if not user.tenant_id:
+        return
+    try:
+        customer_id = UUID(str(item_id))
+    except (TypeError, ValueError):
+        return
+    customer = await db.scalar(
+        select(Customer).where(
+            Customer.id == customer_id, Customer.tenant_id == user.tenant_id
+        )
+    )
+    if customer is None:
+        return
+    merged = {
+        "name": raw.get("name", customer.name),
+        "email": raw.get("email", customer.email),
+        "phone": raw.get("phone", customer.phone),
+        "gstin": raw.get("gstin", customer.gstin),
+    }
+    await _assert_unique_customer(db, user, merged, exclude_id=customer.id)
 
 
 _include(
@@ -58,6 +124,9 @@ _include(
     permission_prefix="sales.customer",
     entity="Customer",
     search_fields=("name", "code", "email", "phone", "gstin"),
+    before_write=_normalize_customer_payload,
+    create_guard=_customer_create_guard,
+    update_guard=_customer_update_guard,
 )
 
 _include(

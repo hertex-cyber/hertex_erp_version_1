@@ -467,6 +467,7 @@ class LeadConvertResult(ORMModel):
     deal_id: UUID
     company_id: Optional[UUID] = None
     contact_id: Optional[UUID] = None
+    customer_id: Optional[UUID] = None
     events: list[str]
 
 
@@ -907,6 +908,7 @@ class JourneyEnrollmentRead(ORMModel):
     lead_id: Optional[UUID] = None
     contact_id: Optional[UUID] = None
     deal_id: Optional[UUID] = None
+    customer_id: Optional[UUID] = None
     status: str
     current_step: int
     journey_version: int = 1
@@ -969,6 +971,7 @@ class JourneyEnrollRequest(ORMModel):
     lead_id: Optional[UUID] = None
     contact_id: Optional[UUID] = None
     deal_id: Optional[UUID] = None
+    customer_id: Optional[UUID] = None
 
 
 class TaskReminderProcessResponse(ORMModel):

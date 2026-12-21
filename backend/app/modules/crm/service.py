@@ -608,8 +608,31 @@ async def convert_lead(
                 actor_id=user.id,
             )
 
+    from app.modules.sales.service import find_or_create_customer
+
+    tenant_id = require_tenant(user)
+    customer_name = (lead.company_name or lead.name or "CRM customer").strip()
+    customer, _ = await find_or_create_customer(
+        db,
+        tenant_id=tenant_id,
+        actor_id=user.id,
+        name=customer_name,
+        email=lead.email,
+        phone=lead.phone,
+        notes=f"Created from CRM lead {lead.id}",
+    )
+    customer_id = customer.id
+    if company_id is not None:
+        company = await db.get(Company, company_id)
+        if company is not None:
+            company.linked_customer_id = customer.id
+    if contact_id is not None:
+        contact = await db.get(Contact, contact_id)
+        if contact is not None:
+            contact.linked_customer_id = customer.id
+
     deal = Deal(
-        tenant_id=require_tenant(user),
+        tenant_id=tenant_id,
         created_by_id=user.id,
         name=request.deal_name or f"{lead.name} opportunity",
         company_id=company_id,
@@ -624,6 +647,7 @@ async def convert_lead(
         expected_close_date=request.expected_close_date,
         owner_id=lead.owner_id or user.id,
         territory_id=lead.territory_id,
+        linked_customer_id=customer.id,
     )
     db.add(deal)
     await db.flush()
@@ -651,6 +675,7 @@ async def convert_lead(
             "deal_id": str(deal.id),
             "company_id": str(company_id) if company_id else None,
             "contact_id": str(contact_id) if contact_id else None,
+            "customer_id": str(customer_id),
         },
     )
     await record_audit(
@@ -671,6 +696,7 @@ async def convert_lead(
             "deal_id": str(deal.id),
             "company_id": str(company_id) if company_id else None,
             "contact_id": str(contact_id) if contact_id else None,
+            "customer_id": str(customer_id),
         },
     )
     return {
@@ -678,6 +704,7 @@ async def convert_lead(
         "deal_id": deal.id,
         "company_id": company_id,
         "contact_id": contact_id,
+        "customer_id": customer_id,
         "events": ["lead.converted"],
     }
 
@@ -2328,6 +2355,7 @@ async def enroll_journeys(
     lead: Optional[Lead] = None,
     contact: Optional[Contact] = None,
     deal: Optional[Deal] = None,
+    customer: Any = None,
 ) -> list[JourneyEnrollment]:
     journeys = list(
         (
@@ -2352,6 +2380,9 @@ async def enroll_journeys(
         context["stage"] = deal.stage
     if contact is not None:
         context["title"] = contact.title
+    if customer is not None:
+        context["customer_id"] = str(customer.id)
+        context["customer_name"] = customer.name
     enrollments: list[JourneyEnrollment] = []
     for journey in journeys:
         if not _journey_conditions_match(journey.conditions or {}, context):
@@ -2372,6 +2403,22 @@ async def enroll_journeys(
                     continue
                 if existing.status in {"active", "waiting"}:
                     continue
+        elif customer is not None:
+            existing = await db.scalar(
+                select(JourneyEnrollment)
+                .where(
+                    JourneyEnrollment.tenant_id == tenant_id,
+                    JourneyEnrollment.journey_id == journey.id,
+                    JourneyEnrollment.customer_id == customer.id,
+                )
+                .order_by(JourneyEnrollment.created_at.desc())
+                .limit(1)
+            )
+            if existing is not None:
+                if not journey.reentry:
+                    continue
+                if existing.status in {"active", "waiting"}:
+                    continue
         else:
             existing = None
         now = _now()
@@ -2381,6 +2428,7 @@ async def enroll_journeys(
             lead_id=lead.id if lead else None,
             contact_id=contact.id if contact else None,
             deal_id=deal.id if deal else None,
+            customer_id=customer.id if customer else None,
             status="active",
             current_step=0,
             journey_version=journey.published_version or journey.version or 1,

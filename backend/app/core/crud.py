@@ -263,6 +263,7 @@ def build_crud_router(
     delete_enabled: bool = True,
     immutable: bool = False,
     before_write: Optional[Callable[[dict[str, Any]], dict[str, Any]]] = None,
+    create_guard: Optional[Callable[[AsyncSession, User, dict[str, Any]], Awaitable[None]]] = None,
     update_guard: Optional[Callable[[AsyncSession, User, Any, dict[str, Any]], Awaitable[None]]] = None,
     delete_guard: Optional[Callable[[AsyncSession, User, Any], Awaitable[None]]] = None,
     idempotency_hooks: Optional[tuple[Callable, Callable]] = None,
@@ -344,6 +345,8 @@ def build_crud_router(
                 if cached is not None:
                     return cached["response"]
             try:
+                if create_guard is not None:
+                    await create_guard(db, user, data)
                 obj = await service.create(db, user, data)
                 await record_audit(
                     db,

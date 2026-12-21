@@ -8,6 +8,7 @@ from sqlalchemy.orm import selectinload
 
 from app.core.crud import build_crud_router
 from app.modules.crm.assignment_router import router as assignment_router
+from app.modules.crm.customer_lifecycle_router import router as customer_lifecycle_router
 from app.modules.crm.intake_router import router as intake_router
 from app.modules.crm.journey_router import router as journey_router
 from app.modules.crm.journeys import (
@@ -112,6 +113,7 @@ router.include_router(workflow_router)
 router.include_router(intake_router)
 router.include_router(assignment_router)
 router.include_router(journey_router)
+router.include_router(customer_lifecycle_router)
 
 
 def _include(*args, **kwargs):

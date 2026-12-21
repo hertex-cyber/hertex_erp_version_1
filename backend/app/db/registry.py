@@ -7,6 +7,7 @@ being imported. Keep it in sync whenever a new module ships.
 from app.db.base import Base
 from app.modules.ai import service as _ai_service  # noqa: F401
 from app.modules.analytics import service as _analytics_service  # noqa: F401
+from app.modules.crm import lifecycle_models as _crm_lifecycle_models  # noqa: F401
 from app.modules.crm import models as _crm_models  # noqa: F401
 from app.modules.finance import compliance_models as _finance_compliance_models  # noqa: F401
 from app.modules.finance import control_service as _finance_control_service  # noqa: F401

@@ -263,6 +263,9 @@ class JourneyEnrollment(TenantBaseModel):
     deal_id: Mapped[Optional[UUID]] = mapped_column(
         PGUUID(as_uuid=True), ForeignKey("crm_deals.id", ondelete="SET NULL"), nullable=True
     )
+    customer_id: Mapped[Optional[UUID]] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("customers.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     status: Mapped[str] = mapped_column(String(20), default="active", nullable=False, index=True)
     current_step: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     journey_version: Mapped[int] = mapped_column(

@@ -308,8 +308,13 @@ def _enrollment_context(
     lead: Optional[Lead],
     contact: Optional[Contact],
     deal: Optional[Deal],
+    customer: Any = None,
 ) -> dict[str, Any]:
     context: dict[str, Any] = {}
+    if customer is not None:
+        context["customer_id"] = str(customer.id)
+        context["customer_name"] = customer.name
+        context["status"] = "customer"
     if lead is not None:
         context.update(lead_context(lead))
         context["status"] = lead.status
@@ -463,6 +468,7 @@ async def _external_gate(
     raw: dict[str, Any],
     rules: dict[str, Any],
     now: datetime,
+    customer: Any = None,
 ) -> tuple[str, Optional[str]]:
     allowed_channels = rules.get("allowed_channels")
     if allowed_channels is not None:
@@ -495,20 +501,25 @@ async def _external_gate(
         )
         if int(sent_today or 0) >= int(max_per_day):
             return "skip", "daily_send_limit"
-    if lead is None and contact is None:
+    if lead is None and contact is None and customer is None:
         return "skip", "no_recipient"
-    subject_type = "lead" if lead is not None else "contact"
-    subject_id = lead.id if lead is not None else contact.id  # type: ignore[union-attr]
+    subject_type = "lead" if lead is not None else ("contact" if contact is not None else None)
+    subject_id = lead.id if lead is not None else (contact.id if contact is not None else None)
     recipient = raw.get("to")
     if not recipient:
-        recipient = lead.email if (lead is not None and channel == "email") else None
-        if channel == "email" and contact is not None and not recipient:
-            recipient = contact.email
-        if channel == "whatsapp":
-            recipient = lead.phone if lead is not None else (contact.phone if contact else None)
+        if channel == "email":
+            recipient = (lead.email if lead else None) or (contact.email if contact else None)
+            if not recipient and customer is not None:
+                recipient = customer.email
+        elif channel == "whatsapp":
+            recipient = (lead.phone if lead else None) or (contact.phone if contact else None)
+            if not recipient and customer is not None:
+                recipient = customer.phone
     if not recipient:
         return "skip", "no_recipient"
     purpose = str(raw.get("purpose") or "marketing").strip().lower()
+    if subject_type is None or subject_id is None:
+        return "allow", None
     consent = await current_consent(
         db,
         enrollment.tenant_id,
@@ -534,13 +545,18 @@ async def _perform_external_send(
     *,
     channel: str,
     raw: dict[str, Any],
+    customer: Any = None,
 ) -> dict[str, Any]:
     recipient = raw.get("to")
     if not recipient:
         if channel == "email":
             recipient = (lead.email if lead else None) or (contact.email if contact else None)
+            if not recipient and customer is not None:
+                recipient = customer.email
         elif channel == "whatsapp":
             recipient = (lead.phone if lead else None) or (contact.phone if contact else None)
+            if not recipient and customer is not None:
+                recipient = customer.phone
     if not recipient:
         raise ValidationError("Journey step is missing a recipient")
     body = str(raw.get("body") or raw.get("subject") or raw.get("template") or "")
@@ -551,6 +567,8 @@ async def _perform_external_send(
         related_id = contact.id
     elif deal is not None:
         related_id = deal.id
+    elif customer is not None:
+        related_id = customer.id
     message = await integration_service.send_message(
         db,
         tenant_id=enrollment.tenant_id,
@@ -589,12 +607,13 @@ async def _run_enrollment(
     lead: Optional[Lead],
     contact: Optional[Contact],
     deal: Optional[Deal],
+    customer: Any = None,
     actor_id: UUID,
     now: datetime,
 ) -> None:
     steps: list[Any] = definition.get("steps") or []
     rules = definition.get("channel_rules") or {}
-    context = _enrollment_context(lead, contact, deal)
+    context = _enrollment_context(lead, contact, deal, customer)
     if _exit_condition_met(definition.get("exit_conditions") or {}, context):
         enrollment.status = "exited"
         enrollment.exit_reason = "exit_condition_met"
@@ -709,6 +728,8 @@ async def _run_enrollment(
                 related_entity, related_id = "contact", contact.id
             elif lead is not None:
                 related_entity, related_id = "lead", lead.id
+            elif customer is not None:
+                related_entity, related_id = "customer", customer.id
             else:
                 related_entity, related_id = None, None
             due_at = None
@@ -769,6 +790,7 @@ async def _run_enrollment(
                 raw=raw,
                 rules=rules,
                 now=now,
+                customer=customer,
             )
             if gate != "allow":
                 if execution is None:
@@ -811,6 +833,7 @@ async def _run_enrollment(
                         deal,
                         channel=channel,
                         raw=raw,
+                        customer=customer,
                     )
             except ForbiddenError as exc:
                 status_code = getattr(exc, "code", "")
@@ -983,6 +1006,16 @@ async def process_journeys(db: AsyncSession, user: User) -> int:
             if enrollment.deal_id
             else None
         )
+        customer = None
+        if enrollment.customer_id:
+            from app.modules.sales.models import Customer
+
+            customer = await db.scalar(
+                select(Customer).where(
+                    Customer.id == enrollment.customer_id,
+                    Customer.tenant_id == enrollment.tenant_id,
+                )
+            )
         if enrollment.status == "waiting":
             enrollment.status = "active"
             enrollment.next_run_at = None
@@ -994,6 +1027,7 @@ async def process_journeys(db: AsyncSession, user: User) -> int:
             lead=lead,
             contact=contact,
             deal=deal,
+            customer=customer,
             actor_id=user.id,
             now=now,
         )
@@ -1114,13 +1148,16 @@ async def enroll_manual(
     lead_id: Optional[UUID] = None,
     contact_id: Optional[UUID] = None,
     deal_id: Optional[UUID] = None,
+    customer_id: Optional[UUID] = None,
 ) -> JourneyEnrollment:
     tenant_id = require_tenant(user)
     journey = await get_journey_scoped(db, tenant_id, journey_id)
     if journey.status != "active" or not journey.is_active:
         raise ConflictError("Journey must be active before enrollment")
-    if not lead_id and not contact_id and not deal_id:
-        raise ValidationError("At least one of lead_id, contact_id or deal_id is required")
+    if not lead_id and not contact_id and not deal_id and not customer_id:
+        raise ValidationError(
+            "At least one of lead_id, contact_id, deal_id or customer_id is required"
+        )
     if lead_id:
         row = await db.scalar(select(Lead).where(Lead.id == lead_id, Lead.tenant_id == tenant_id))
         if row is None:
@@ -1135,6 +1172,14 @@ async def enroll_manual(
         row = await db.scalar(select(Deal).where(Deal.id == deal_id, Deal.tenant_id == tenant_id))
         if row is None:
             raise NotFoundError("Deal not found")
+    if customer_id:
+        from app.modules.sales.models import Customer
+
+        row = await db.scalar(
+            select(Customer).where(Customer.id == customer_id, Customer.tenant_id == tenant_id)
+        )
+        if row is None:
+            raise NotFoundError("Customer not found")
     existing_query = select(JourneyEnrollment).where(
         JourneyEnrollment.tenant_id == tenant_id,
         JourneyEnrollment.journey_id == journey.id,
@@ -1143,8 +1188,10 @@ async def enroll_manual(
         existing_query = existing_query.where(JourneyEnrollment.lead_id == lead_id)
     elif contact_id:
         existing_query = existing_query.where(JourneyEnrollment.contact_id == contact_id)
-    else:
+    elif deal_id:
         existing_query = existing_query.where(JourneyEnrollment.deal_id == deal_id)
+    else:
+        existing_query = existing_query.where(JourneyEnrollment.customer_id == customer_id)
     existing = await db.scalar(
         existing_query.order_by(JourneyEnrollment.created_at.desc()).limit(1)
     )
@@ -1159,6 +1206,7 @@ async def enroll_manual(
         lead_id=lead_id,
         contact_id=contact_id,
         deal_id=deal_id,
+        customer_id=customer_id,
         status="active",
         current_step=0,
         journey_version=journey.published_version or journey.version or 1,

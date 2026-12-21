@@ -22,6 +22,84 @@ def _digits(value: Optional[str]) -> str:
     return "".join(char for char in (value or "") if char.isdigit())
 
 
+def normalize_customer_email(value: Optional[str]) -> str:
+    return (value or "").strip().lower()
+
+
+def normalize_customer_phone(value: Optional[str]) -> str:
+    return _digits(value)
+
+
+def normalize_customer_gstin(value: Optional[str]) -> str:
+    return "".join(char for char in (value or "").upper() if char.isalnum())
+
+
+def normalize_customer_name(value: Optional[str]) -> str:
+    return " ".join((value or "").strip().lower().split())
+
+
+def canonical_customer_match(
+    customer: Customer,
+    *,
+    email: Optional[str] = None,
+    phone: Optional[str] = None,
+    gstin: Optional[str] = None,
+    name: Optional[str] = None,
+) -> Optional[str]:
+    norm_gstin = normalize_customer_gstin(gstin)
+    if norm_gstin and norm_gstin == normalize_customer_gstin(customer.gstin):
+        return "gstin"
+    norm_email = normalize_customer_email(email)
+    if norm_email and norm_email == normalize_customer_email(customer.email):
+        return "email"
+    norm_phone = normalize_customer_phone(phone)
+    if norm_phone and norm_phone == normalize_customer_phone(customer.phone):
+        return "phone"
+    norm_name = normalize_customer_name(name)
+    if norm_name and norm_name == normalize_customer_name(customer.name):
+        return "name"
+    return None
+
+
+async def find_customer_by_identity(
+    db: AsyncSession,
+    tenant_id: UUID,
+    *,
+    email: Optional[str] = None,
+    phone: Optional[str] = None,
+    gstin: Optional[str] = None,
+    name: Optional[str] = None,
+    exclude_id: Optional[UUID] = None,
+) -> Optional[Customer]:
+    """Canonical identity lookup: GSTIN, then email, phone, then normalized name."""
+    stmt = select(Customer).where(
+        Customer.tenant_id == tenant_id,
+        Customer.is_active.is_(True),
+    )
+    if exclude_id is not None:
+        stmt = stmt.where(Customer.id != exclude_id)
+    rows = list((await db.scalars(stmt.order_by(Customer.created_at.asc()))).all())
+    checks = (
+        ("gstin", normalize_customer_gstin(gstin)),
+        ("email", normalize_customer_email(email)),
+        ("phone", normalize_customer_phone(phone)),
+        ("name", normalize_customer_name(name)),
+    )
+    for field, target in checks:
+        if not target:
+            continue
+        for row in rows:
+            if field == "gstin" and normalize_customer_gstin(row.gstin) == target:
+                return row
+            if field == "email" and normalize_customer_email(row.email) == target:
+                return row
+            if field == "phone" and normalize_customer_phone(row.phone) == target:
+                return row
+            if field == "name" and normalize_customer_name(row.name) == target:
+                return row
+    return None
+
+
 async def find_or_create_customer(
     db: AsyncSession,
     *,
@@ -35,51 +113,23 @@ async def find_or_create_customer(
     notes: Optional[str] = None,
 ) -> tuple[Customer, bool]:
     """Return an existing matching customer or create one. Duplicate-safe."""
-    existing: Optional[Customer] = None
-    if gstin:
-        existing = await db.scalar(
-            select(Customer).where(
-                Customer.tenant_id == tenant_id,
-                Customer.gstin == gstin,
-                Customer.is_active.is_(True),
-            )
-        )
-    if existing is None and email:
-        existing = await db.scalar(
-            select(Customer).where(
-                Customer.tenant_id == tenant_id,
-                Customer.email.is_not(None),
-                Customer.is_active.is_(True),
-            ).where(Customer.email.ilike(email.strip()))
-        )
-    if existing is None and phone:
-        target = _digits(phone)
-        if target:
-            rows = (
-                await db.scalars(
-                    select(Customer).where(
-                        Customer.tenant_id == tenant_id,
-                        Customer.phone.is_not(None),
-                        Customer.is_active.is_(True),
-                    )
-                )
-            ).all()
-            existing = next((row for row in rows if _digits(row.phone) == target), None)
-    if existing is None and name:
-        existing = await db.scalar(
-            select(Customer).where(
-                Customer.tenant_id == tenant_id,
-                Customer.is_active.is_(True),
-                Customer.name.ilike(name.strip()),
-            )
-        )
+    normalized_email = normalize_customer_email(email) or None
+    normalized_gstin = normalize_customer_gstin(gstin) or None
+    existing = await find_customer_by_identity(
+        db,
+        tenant_id,
+        email=normalized_email,
+        phone=phone,
+        gstin=normalized_gstin,
+        name=name,
+    )
     if existing is not None:
-        if not existing.email and email:
-            existing.email = email
+        if not existing.email and normalized_email:
+            existing.email = normalized_email
         if not existing.phone and phone:
-            existing.phone = phone
-        if not existing.gstin and gstin:
-            existing.gstin = gstin
+            existing.phone = phone.strip()
+        if not existing.gstin and normalized_gstin:
+            existing.gstin = normalized_gstin
         await db.flush()
         return existing, False
 
@@ -95,10 +145,10 @@ async def find_or_create_customer(
         tenant_id=tenant_id,
         created_by_id=actor_id,
         code=code,
-        name=name,
-        email=email,
-        phone=phone,
-        gstin=gstin,
+        name=name.strip(),
+        email=normalized_email,
+        phone=phone.strip() if phone else None,
+        gstin=normalized_gstin,
         billing_address=billing_address,
         notes=notes,
     )
