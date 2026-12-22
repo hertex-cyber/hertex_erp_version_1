@@ -116,7 +116,7 @@ router = APIRouter()
 
 @router.get("/inbox/threads", tags=["CRM · Inbox"])
 async def inbox_threads(
-    user: User = Depends(require_permissions("crm.inbox")),
+    user: User = Depends(require_permissions("crm.inbox.read")),
     db: AsyncSession = Depends(get_db),
 ):
     return await list_inbox_threads(db, tenant_id=require_tenant(user))
@@ -125,7 +125,7 @@ async def inbox_threads(
 @router.post("/inbox/sync", tags=["CRM · Inbox"])
 async def sync_inbox(
     payload: InboxSyncRequest,
-    user: User = Depends(require_permissions("crm.inbox")),
+    user: User = Depends(require_permissions("crm.inbox.read")),
     db: AsyncSession = Depends(get_db),
 ):
     result = await sync_meta_inbox(

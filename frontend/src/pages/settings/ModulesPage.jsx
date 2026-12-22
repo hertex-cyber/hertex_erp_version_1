@@ -23,7 +23,7 @@ export default function ModulesPage() {
       <SettingsSubnav />
       <PageHeader eyebrow="Settings" title="Modules & features" description="Enable modules and stage beta features for this workspace." />
       <p className="card mb-5 border-sky-200 bg-sky-50 p-4 text-xs leading-relaxed text-sky-700" data-testid="api-stays-live-note">
-        <strong>API stays live when a module is disabled.</strong> Toggles change navigation and UI workflows only; existing API endpoints and stored data remain available for integrations and migrations.
+        <strong>API stays live when a standard module is disabled.</strong> Those toggles change navigation and UI workflows only; existing API endpoints and stored data remain available for integrations and migrations. Subscription-gated modules such as AI Calling enforce their entitlement on API access too.
       </p>
       {loading && <LoadingBlock label="Loading feature flags…" />}
       {error && <p className="card p-4 text-sm text-rose-600">{error}</p>}

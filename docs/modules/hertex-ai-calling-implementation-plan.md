@@ -1159,6 +1159,51 @@ Do not hard-code these business decisions into the implementation.
 
 ---
 
+## 21. Current Implementation Status
+
+This status reflects the implementation currently present in the workspace. It does
+not represent a production deployment or approval to place live calls.
+
+| Phase | Status | Evidence / remaining work |
+|---|---|---|
+| 0 — Repository re-baseline | Complete for this implementation | Existing CRM entities and module conventions were reused. |
+| 1 — AI Calling foundation | Implemented | Tenant-scoped module, permissions, settings, provider connections, models, and migrations. |
+| 2 — Agent builder | Implemented | Versioned agent configuration and publishing APIs; basic draft/publish UI. |
+| 3 — Provider and call lifecycle | Twilio adapter and bounded Gemini Live bridge implemented; live validation remains | Signed inbound/outbound TwiML routes, a WebSocket media bridge, transcript persistence, and default-off gates are present. Twilio/Google protocol behavior, India account authorization, and the configured model have not been validated against provider systems. |
+| 4 — Transcription and assessment | Implemented | Transcript, evidence-backed assessment, review, and retention APIs are covered by tests. |
+| 5 — Workflow and campaigns | Backend implemented; basic operations UI present | Campaign draft, recipient selection, explicit scheduling, pause/resume, and consent/suppression checks are available. Advanced editing, bulk import, recipient reconciliation, and CRM settings remain. |
+| 6 — Eventing and CRM connector | Implemented | Durable inbox/outbox, retry, health, and CRM event synchronization are covered by tests. |
+| 7 — Qualification and pipeline automation | Implemented | Policy-driven CRM updates, consent checks, and integration tests are present. |
+| 8 — Assignment and follow-up | Implemented | Assignment policy integration, callback timestamps, follow-up lifecycle, tenant isolation, and worker SLA escalation are covered by tests. |
+| 9 — Frontend completion | Core operator screens implemented; still incomplete | The console now includes contacts/consent, campaign operations, Twilio credential setup, call history/transcripts, assessment review, CRM health/follow-ups, and duration-based usage totals. CRM settings, richer campaign/contact tools, and charge-level reporting remain. |
+| 10 — Billing, security, production release | Not complete | Usage ledger/billing, provider cost reconciliation, privacy/legal approval, load testing, independent security/compliance review, production monitoring, UAT, and rollback/recovery evidence remain. The runtime must remain gated off until those checks pass. |
+
+### Verification completed
+
+- AI Calling phase and voice-runtime tests: 35 passed across phases 1–7, including signature validation, mocked WebSocket audio forwarding, transcript persistence, stream lifecycle handling, and default-off gates.
+- CRM assignment/support regression tests: 14 passed.
+- Frontend tests: 45 passed; production build succeeded.
+- Ruff checks passed for the touched AI Calling implementation.
+- The AI Calling provider-call uniqueness migration is the current Alembic head. It has not been applied to a production database.
+
+### Release blockers
+
+- Confirmed initial scope: Twilio, India, inbound and outbound. The customer account, credentials, caller ID, and Twilio India permissions still need to be configured and validated in the app.
+- The runtime uses `GEMINI_API_KEY` from the backend environment only. The default model ID is configurable, but its current availability/GA status and regional support must be verified with Google before approval; this workspace did not invoke provider APIs.
+- The user reports that privacy/legal approval for external AI speech processing was granted on 2026-12-21. Retain the approval and applicable processor agreement as release evidence, and verify consent/disclosure, calling-window, recording, and retention configuration before production.
+- Live carrier calls remain blocked unless both deployment settings `INTEGRATION_LIVE_CALLS_ENABLED=true` and `AI_CALLING_VOICE_RUNTIME_APPROVED=true` are explicitly set after approval evidence and technical/release checks are complete. Both default to false.
+- Implement usage metering/billing and provider-cost reconciliation before commercial release.
+- Complete live provider validation, inbound number/agent mapping, CRM integration controls, provider usage reconciliation, monitoring, and security assessment.
+- Apply and verify migrations through the normal deployment pipeline, then complete UAT, alerting, and rollback exercises.
+
+### Voice runtime implementation notes
+
+- Configure Twilio's inbound voice webhook as `POST /api/v1/ai-calling/voice/inbound?connection_id=<connection UUID>`. The connection must have a public HTTPS `webhook_base_url`, E.164 `inbound_number`, and tenant-owned published `inbound_agent_id`.
+- Inbound and outbound TwiML requests are signature-validated. TwiML connects Twilio bidirectional Media Streams to `/api/v1/ai-calling/voice/stream` and reports stream lifecycle events to `/api/v1/ai-calling/voice/stream-status`; non-secret association IDs and a short-lived HMAC session capability are sent as custom parameters. Gemini credentials are sent in the WebSocket header, never in URLs, database settings, or logs.
+- The bridge converts Twilio 8 kHz μ-law to 16 kHz PCM for Gemini and Gemini 24 kHz PCM back to Twilio μ-law. Frames, transcripts, call duration, webhook body size, and concurrent sessions have explicit limits. Redis provides cross-worker call/session admission; Redis unavailability fails closed.
+- Transcript text is persisted incrementally using the existing tenant-scoped transcript model. No audio recording is added. The sample default model ID is configurable and contains `preview`; production execution fails closed until an operator selects a verified GA Gemini Live model. Record the reported privacy approval and verify retention settings and consent/disclosure configuration before production.
+- Test coverage uses mocked Twilio signatures, WebSockets, and Gemini responses; no provider API or live call was made. Production still requires current Google model/protocol verification, Twilio signature/TwiML validation, public HTTPS deployment validation, recorded India-specific legal/account approval evidence, load/security testing, monitoring, and rollback evidence.
+
 ## 22. Definition of Done
 
 AI Calling can be considered production-ready and independently sellable when all of the following are true:

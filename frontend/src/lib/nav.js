@@ -57,6 +57,7 @@ import {
 const MENU_PREFIXES = [
   ['/assistant', 'assistant'],
   ['/crm', 'crm'],
+  ['/ai-calling', 'ai_calling'],
   ['/sales', 'sales'],
   ['/pos', 'pos'],
   ['/inventory', 'inventory'],
@@ -75,6 +76,7 @@ const MENU_FEATURES = {
   pos: 'features.module.pos.enabled',
   support: 'features.module.support.enabled',
   marketing: 'features.module.marketing.enabled',
+  ai_calling: 'features.module.ai_calling.enabled',
 }
 
 const ACCESS_OVERRIDES = {
@@ -176,6 +178,12 @@ const RAW_NAV_GROUPS = [
       { label: 'Customer journeys', to: '/crm/journeys', icon: Workflow, permission: 'crm.journey.read' },
       { label: 'Journey enrollments', to: '/crm/journey-enrollments', icon: Workflow, permission: 'crm.journeyenrollment.read' },
       { label: 'Email events', to: '/crm/email-events', icon: Send, permission: 'crm.email.read' },
+    ],
+  },
+  {
+    label: 'AI Calling',
+    items: [
+      { label: 'Overview', to: '/ai-calling', icon: Sparkles, permission: 'ai_calling.setting.read' },
     ],
   },
   {

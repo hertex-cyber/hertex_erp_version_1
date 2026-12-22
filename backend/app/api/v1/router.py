@@ -1,6 +1,7 @@
 from fastapi import APIRouter
 
 from app.modules.ai.router import router as ai_router
+from app.modules.ai_calling.router import router as ai_calling_router
 from app.modules.analytics.router import router as analytics_router
 from app.modules.crm.router import router as crm_router
 from app.modules.finance.compliance_router import router as finance_compliance_router
@@ -57,3 +58,4 @@ api_router.include_router(enterprise_integrations_router)
 api_router.include_router(enterprise_webhook_router)
 api_router.include_router(analytics_router)
 api_router.include_router(ai_router)
+api_router.include_router(ai_calling_router)

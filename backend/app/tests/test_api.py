@@ -2,9 +2,11 @@ import time
 from uuid import uuid4
 
 import pytest
+from httpx import ASGITransport, AsyncClient
 
 from app.core.config import settings
 from app.core.security import totp_code
+from app.main import create_app
 
 
 @pytest.mark.asyncio
@@ -14,6 +16,26 @@ async def test_health(client):
     body = response.json()
     assert body["status"] == "ok"
     assert body["environment"] == "test"
+
+
+@pytest.mark.asyncio
+async def test_cors_headers_are_added_to_unhandled_error_responses(monkeypatch):
+    monkeypatch.setattr(settings, "CORS_ORIGINS", "https://erp.hertex.in")
+    app = create_app()
+
+    async def fail_request():
+        raise RuntimeError("test failure")
+
+    app.app.add_api_route("/_test/unhandled-error", fail_request, methods=["GET"])
+    transport = ASGITransport(app=app, raise_app_exceptions=False)
+    async with AsyncClient(transport=transport, base_url="http://hertex.test") as client:
+        response = await client.get(
+            "/_test/unhandled-error",
+            headers={"Origin": "https://erp.hertex.in"},
+        )
+
+    assert response.status_code == 500
+    assert response.headers["access-control-allow-origin"] == "https://erp.hertex.in"
 
 
 @pytest.mark.asyncio

@@ -46,13 +46,6 @@ def create_app() -> FastAPI:
         lifespan=lifespan,
     )
 
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=settings.cors_origins,
-        allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
-    )
     app.add_middleware(GZipMiddleware, minimum_size=1024)
     app.add_middleware(SecurityHeadersMiddleware)
     app.add_middleware(CorrelationIdMiddleware)
@@ -73,7 +66,13 @@ def create_app() -> FastAPI:
     async def root() -> dict[str, str]:
         return {"service": settings.PROJECT_NAME, "docs": "/docs", "health": "/health"}
 
-    return app
+    return CORSMiddleware(
+        app=app,
+        allow_origins=settings.cors_origins,
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
 
 
 app = create_app()
