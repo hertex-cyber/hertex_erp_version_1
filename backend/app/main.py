@@ -1,3 +1,4 @@
+import asyncio
 import logging
 from contextlib import asynccontextmanager
 
@@ -15,10 +16,10 @@ from app.db.session import engine
 logger = logging.getLogger("hertex")
 
 
-async def bootstrap_database() -> None:
-    sync_existing_schema = settings.AUTO_CREATE_TABLES or settings.ENVIRONMENT == "development"
-    if sync_existing_schema:
-        async with engine.begin() as conn:
+async def _repair_schema_background() -> None:
+    try:
+        async with engine.connect() as raw_conn:
+            conn = await raw_conn.execution_options(isolation_level="AUTOCOMMIT")
             added = await conn.run_sync(sync_schema)
         logger.info("database.tables.ready added_columns=%s", len(added))
         if settings.ENVIRONMENT != "test":
@@ -27,6 +28,14 @@ async def bootstrap_database() -> None:
                     await conn.run_sync(stamp_alembic_head)
             except Exception:
                 logger.exception("database.alembic_stamp_failed")
+    except Exception:
+        logger.exception("database.schema_repair_failed")
+
+
+async def bootstrap_database() -> None:
+    sync_existing_schema = settings.AUTO_CREATE_TABLES or settings.ENVIRONMENT == "development"
+    if sync_existing_schema:
+        asyncio.create_task(_repair_schema_background())
     if settings.AUTO_SEED:
         from app.db.seed import seed_all
 
@@ -67,7 +76,7 @@ def create_app() -> FastAPI:
             "service": settings.PROJECT_NAME,
             "version": settings.VERSION,
             "environment": settings.ENVIRONMENT,
-            "build": "schema-sync-3",
+            "build": "schema-sync-4",
         }
 
     @app.get("/", include_in_schema=False)

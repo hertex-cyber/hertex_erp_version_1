@@ -5,7 +5,7 @@ import logging
 
 from sqlalchemy import inspect
 
-from app.db.schema_sync import stamp_alembic_head, sync_schema
+from app.core.config import settings
 
 logger = logging.getLogger("hertex.db.prepare")
 
@@ -31,11 +31,14 @@ async def prepare_database() -> None:
             tables = await conn.run_sync(lambda connection: inspect(connection).get_table_names())
         app_tables = [table for table in tables if table != "alembic_version"]
         if app_tables:
-            logger.warning("database.schema.existing tables=%s", len(app_tables))
-            async with engine.begin() as conn:
-                added = await conn.run_sync(sync_schema)
-                await conn.run_sync(stamp_alembic_head)
-            logger.info("database.schema.repaired added_columns=%s", len(added))
+            if settings.AUTO_CREATE_TABLES or settings.ENVIRONMENT == "development":
+                logger.info(
+                    "database.schema.deferred_to_app tables=%s",
+                    len(app_tables),
+                )
+                return
+            await asyncio.to_thread(_run_alembic_upgrade)
+            logger.info("database.migrations.complete")
             return
         await asyncio.to_thread(_run_alembic_upgrade)
         logger.info("database.migrations.complete")

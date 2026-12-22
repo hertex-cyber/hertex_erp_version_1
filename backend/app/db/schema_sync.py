@@ -130,8 +130,7 @@ def sync_schema(conn: Connection) -> list[str]:
                 ddl_parts.append(f"DEFAULT {default_sql}")
             ddl_parts.append(nullability)
             try:
-                with conn.begin_nested():
-                    conn.execute(text(" ".join(ddl_parts)))
+                conn.execute(text(" ".join(ddl_parts)))
             except Exception as exc:
                 logger.warning(
                     "schema_sync.add_column_skipped table=%s column=%s error=%s",
@@ -158,8 +157,7 @@ def sync_schema(conn: Connection) -> list[str]:
             if not index.name or index.name in existing_indexes:
                 continue
             try:
-                with conn.begin_nested():
-                    conn.execute(text(str(CreateIndex(index).compile(dialect=conn.dialect))))
+                conn.execute(text(str(CreateIndex(index).compile(dialect=conn.dialect))))
             except Exception as exc:
                 logger.warning(
                     "schema_sync.index_creation_skipped table=%s index=%s error=%s",
