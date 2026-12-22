@@ -6,8 +6,9 @@ development/demo databases that were originally created with
 columns to tables that already exist. When that drift accumulates, queries fail
 because the ORM selects columns the database does not have yet.
 
-The synchroniser only adds missing tables, columns and indexes. It never drops
-or alters existing columns, so existing data is preserved.
+The synchroniser only adds missing tables, columns and indexes, and widens
+existing PostgreSQL string columns when metadata requires more characters. It
+never drops columns or narrows types, so existing data is preserved.
 """
 
 import logging
@@ -74,8 +75,39 @@ def _default_sql(conn: Connection, column) -> str | None:
     return None
 
 
+def _widen_column_if_needed(
+    conn: Connection,
+    table_name: str,
+    column,
+    existing_column: dict,
+) -> bool:
+    if conn.dialect.name != "postgresql" or not isinstance(column.type, String):
+        return False
+    model_length = getattr(column.type, "length", None)
+    existing_length = getattr(existing_column.get("type"), "length", None)
+    if not model_length or not existing_length or model_length <= existing_length:
+        return False
+    target_type = f"VARCHAR({int(model_length)})"
+    ddl = (
+        f"ALTER TABLE {_quote(conn, table_name)} "
+        f"ALTER COLUMN {_quote(conn, column.name)} "
+        f"TYPE {target_type} USING {_quote(conn, column.name)}::{target_type}"
+    )
+    try:
+        conn.execute(text(ddl))
+    except Exception as exc:
+        logger.warning(
+            "schema_sync.widen_column_skipped table=%s column=%s error=%s",
+            table_name,
+            column.name,
+            exc,
+        )
+        return False
+    return True
+
+
 def sync_schema(conn: Connection) -> list[str]:
-    """Create missing tables and add missing columns/indexes.
+    """Create missing tables, add missing columns/indexes and widen strings.
 
     Returns a list of added ``table.column`` names.
     """
@@ -92,6 +124,7 @@ def sync_schema(conn: Connection) -> list[str]:
     existing_columns_by_table = inspector.get_multi_columns()
     existing_indexes_by_table = inspector.get_multi_indexes()
     added_columns: list[str] = []
+    widened_columns: list[str] = []
 
     for table in Base.metadata.tables.values():
         if table.name not in existing_tables:
@@ -107,9 +140,19 @@ def sync_schema(conn: Connection) -> list[str]:
                 ),
                 [],
             )
-        existing_columns = {column["name"] for column in columns_info}
+        existing_columns_by_name = {
+            column_info["name"]: column_info for column_info in columns_info
+        }
+        existing_columns = set(existing_columns_by_name)
         for column in table.columns:
             if column.name in existing_columns:
+                if _widen_column_if_needed(
+                    conn,
+                    table.name,
+                    column,
+                    existing_columns_by_name[column.name],
+                ):
+                    widened_columns.append(f"{table.name}.{column.name}")
                 continue
             type_sql = column.type.compile(dialect=conn.dialect)
             default_sql = _default_sql(conn, column)
@@ -171,6 +214,12 @@ def sync_schema(conn: Connection) -> list[str]:
             "schema_sync.added_columns count=%s columns=%s",
             len(added_columns),
             ",".join(added_columns),
+        )
+    if widened_columns:
+        logger.info(
+            "schema_sync.widened_columns count=%s columns=%s",
+            len(widened_columns),
+            ",".join(widened_columns),
         )
     return added_columns
 

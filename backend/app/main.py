@@ -76,7 +76,7 @@ def create_app() -> FastAPI:
             "service": settings.PROJECT_NAME,
             "version": settings.VERSION,
             "environment": settings.ENVIRONMENT,
-            "build": "schema-sync-4",
+            "build": "schema-sync-5",
         }
 
     @app.get("/", include_in_schema=False)
