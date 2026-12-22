@@ -174,6 +174,7 @@ const RAW_NAV_GROUPS = [
       { label: 'Commission rules', to: '/crm/commission-rules', icon: BadgeIndianRupee, permission: 'crm.commissionrule.read' },
       { label: 'Commissions', to: '/crm/commissions', icon: Wallet, permission: 'crm.commission.read' },
       { label: 'Customer journeys', to: '/crm/journeys', icon: Workflow, permission: 'crm.journey.read' },
+      { label: 'WhatsApp flow builder', to: '/crm/whatsapp-flows', icon: GitBranch, permission: 'crm.journey.read' },
       { label: 'Journey enrollments', to: '/crm/journey-enrollments', icon: Workflow, permission: 'crm.journeyenrollment.read' },
       { label: 'Email events', to: '/crm/email-events', icon: Send, permission: 'crm.email.read' },
     ],

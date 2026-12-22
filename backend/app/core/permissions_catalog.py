@@ -198,6 +198,7 @@ EXTRA_PERMISSIONS: dict[str, tuple[str, str, str]] = {
     "crm.consent.revoke": ("crm", "revoke", "Revoke channel consent"),
     "crm.call.assess": ("crm", "assess", "Assess call transcripts"),
     "crm.call.approve": ("crm", "approve", "Approve AI call assessments"),
+    "crm.inbox": ("crm", "read", "Access the unified CRM inbox"),
     "crm.inbox.read": ("crm", "read", "Read the unified CRM inbox"),
     "crm.inbox.assign": ("crm", "assign", "Assign CRM inbox conversations"),
     "crm.inbox.reply": ("crm", "reply", "Reply from the CRM inbox"),

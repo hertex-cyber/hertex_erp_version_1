@@ -46,6 +46,7 @@ const QuotasPage = lazy(() => import('./pages/resources/crm').then((module) => (
 const CommissionRulesPage = lazy(() => import('./pages/resources/crm').then((module) => ({ default: module.CommissionRulesPage })))
 const CommissionsPage = lazy(() => import('./pages/resources/crm').then((module) => ({ default: module.CommissionsPage })))
 const JourneysPage = lazy(() => import('./pages/resources/crm').then((module) => ({ default: module.JourneysPage })))
+const WhatsAppFlowBuilderPage = lazy(() => import('./pages/WhatsAppFlowBuilder'))
 const JourneyEnrollmentsPage = lazy(() => import('./pages/resources/crm').then((module) => ({ default: module.JourneyEnrollmentsPage })))
 const EmailEventsPage = lazy(() => import('./pages/resources/crm').then((module) => ({ default: module.EmailEventsPage })))
 
@@ -288,6 +289,7 @@ export default function App() {
           <Route path="/crm/commission-rules" element={<Page><CommissionRulesPage /></Page>} />
           <Route path="/crm/commissions" element={<Page><CommissionsPage /></Page>} />
           <Route path="/crm/journeys" element={<Page><JourneysPage /></Page>} />
+          <Route path="/crm/whatsapp-flows" element={<Page><WhatsAppFlowBuilderPage /></Page>} />
           <Route path="/crm/journey-enrollments" element={<Page><JourneyEnrollmentsPage /></Page>} />
           <Route path="/crm/email-events" element={<Page><EmailEventsPage /></Page>} />
 

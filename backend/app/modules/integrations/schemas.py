@@ -27,6 +27,7 @@ class SendMessageRequest(ORMModel):
     to: str = Field(min_length=5)
     body: str = Field(min_length=1)
     template: Optional[str] = None
+    message: dict[str, Any] = Field(default_factory=dict)
     module: Optional[str] = None
     related_id: Optional[UUID] = None
 
