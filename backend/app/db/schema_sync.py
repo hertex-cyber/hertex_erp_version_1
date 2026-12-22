@@ -97,10 +97,17 @@ def sync_schema(conn: Connection) -> list[str]:
         if table.name not in existing_tables:
             continue
         table_key = (table.schema, table.name)
-        existing_columns = {
-            column["name"]
-            for column in existing_columns_by_table.get(table_key, [])
-        }
+        columns_info = existing_columns_by_table.get(table_key)
+        if columns_info is None:
+            columns_info = next(
+                (
+                    value
+                    for (_, name), value in existing_columns_by_table.items()
+                    if name == table.name
+                ),
+                [],
+            )
+        existing_columns = {column["name"] for column in columns_info}
         for column in table.columns:
             if column.name in existing_columns:
                 continue
@@ -136,10 +143,17 @@ def sync_schema(conn: Connection) -> list[str]:
             added_columns.append(f"{table.name}.{column.name}")
             existing_columns.add(column.name)
 
-        existing_indexes = {
-            index["name"]
-            for index in existing_indexes_by_table.get((None, table.name), [])
-        }
+        indexes_info = existing_indexes_by_table.get((None, table.name))
+        if indexes_info is None:
+            indexes_info = next(
+                (
+                    value
+                    for (_, name), value in existing_indexes_by_table.items()
+                    if name == table.name
+                ),
+                [],
+            )
+        existing_indexes = {index["name"] for index in indexes_info}
         for index in table.indexes:
             if not index.name or index.name in existing_indexes:
                 continue

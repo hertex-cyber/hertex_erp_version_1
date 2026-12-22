@@ -29,13 +29,9 @@ async def prepare_database() -> None:
     try:
         async with engine.connect() as conn:
             tables = await conn.run_sync(lambda connection: inspect(connection).get_table_names())
-        if "alembic_version" in tables:
-            await asyncio.to_thread(_run_alembic_upgrade)
-            logger.info("database.migrations.complete")
-            return
         app_tables = [table for table in tables if table != "alembic_version"]
         if app_tables:
-            logger.warning("database.schema.untracked tables=%s", len(app_tables))
+            logger.warning("database.schema.existing tables=%s", len(app_tables))
             async with engine.begin() as conn:
                 added = await conn.run_sync(sync_schema)
                 await conn.run_sync(stamp_alembic_head)
