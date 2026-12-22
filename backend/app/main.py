@@ -1,7 +1,5 @@
-import asyncio
 import logging
 from contextlib import asynccontextmanager
-from pathlib import Path
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -11,22 +9,10 @@ from app.api.v1.router import api_router
 from app.core.config import settings
 from app.core.exceptions import register_exception_handlers
 from app.core.middleware import CorrelationIdMiddleware, SecurityHeadersMiddleware
-from app.db.schema_sync import sync_schema
+from app.db.schema_sync import stamp_alembic_head, sync_schema
 from app.db.session import engine
 
 logger = logging.getLogger("hertex")
-
-
-def _stamp_alembic_head() -> None:
-    from alembic.config import Config
-
-    from alembic import command
-
-    backend_dir = Path(__file__).resolve().parents[1]
-    config = Config(str(backend_dir / "alembic.ini"))
-    config.set_main_option("script_location", str(backend_dir / "alembic"))
-    config.set_main_option("sqlalchemy.url", settings.DATABASE_URL.replace("%", "%%"))
-    command.stamp(config, "head")
 
 
 async def bootstrap_database() -> None:
@@ -37,7 +23,8 @@ async def bootstrap_database() -> None:
         logger.info("database.tables.ready added_columns=%s", len(added))
         if settings.ENVIRONMENT != "test":
             try:
-                await asyncio.to_thread(_stamp_alembic_head)
+                async with engine.begin() as conn:
+                    await conn.run_sync(stamp_alembic_head)
             except Exception:
                 logger.exception("database.alembic_stamp_failed")
     if settings.AUTO_SEED:
@@ -80,6 +67,7 @@ def create_app() -> FastAPI:
             "service": settings.PROJECT_NAME,
             "version": settings.VERSION,
             "environment": settings.ENVIRONMENT,
+            "build": "schema-sync-2",
         }
 
     @app.get("/", include_in_schema=False)

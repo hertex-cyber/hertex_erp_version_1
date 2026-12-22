@@ -11,6 +11,7 @@ or alters existing columns, so existing data is preserved.
 """
 
 import logging
+from pathlib import Path
 
 from sqlalchemy import (
     JSON,
@@ -27,6 +28,7 @@ from sqlalchemy import (
     text,
 )
 from sqlalchemy.engine import Connection
+from sqlalchemy.schema import CreateIndex
 
 from app.db.registry import Base
 
@@ -77,15 +79,28 @@ def sync_schema(conn: Connection) -> list[str]:
 
     Returns a list of added ``table.column`` names.
     """
-    Base.metadata.create_all(bind=conn)
     inspector = inspect(conn)
     existing_tables = set(inspector.get_table_names())
+    missing_tables = [
+        table for table in Base.metadata.sorted_tables if table.name not in existing_tables
+    ]
+    if missing_tables:
+        Base.metadata.create_all(bind=conn, tables=missing_tables, checkfirst=False)
+        existing_tables.update(table.name for table in missing_tables)
+
+    inspector = inspect(conn)
+    existing_columns_by_table = inspector.get_multi_columns()
+    existing_indexes_by_table = inspector.get_multi_indexes()
     added_columns: list[str] = []
 
     for table in Base.metadata.tables.values():
         if table.name not in existing_tables:
             continue
-        existing_columns = {column["name"] for column in inspector.get_columns(table.name)}
+        table_key = (table.schema, table.name)
+        existing_columns = {
+            column["name"]
+            for column in existing_columns_by_table.get(table_key, [])
+        }
         for column in table.columns:
             if column.name in existing_columns:
                 continue
@@ -100,24 +115,43 @@ def sync_schema(conn: Connection) -> list[str]:
                 )
             else:
                 nullability = "NULL" if column.nullable else "NOT NULL"
-            parts = [
-                f"ALTER TABLE {_quote(conn, table.name)} ADD COLUMN {_quote(conn, column.name)} {type_sql}"
+            ddl_parts = [
+                f"ALTER TABLE {_quote(conn, table.name)} "
+                f"ADD COLUMN {_quote(conn, column.name)} {type_sql}"
             ]
             if default_sql is not None:
-                parts.append(f"DEFAULT {default_sql}")
-            parts.append(nullability)
-            conn.execute(text(" ".join(parts)))
+                ddl_parts.append(f"DEFAULT {default_sql}")
+            ddl_parts.append(nullability)
+            try:
+                with conn.begin_nested():
+                    conn.execute(text(" ".join(ddl_parts)))
+            except Exception as exc:
+                logger.warning(
+                    "schema_sync.add_column_skipped table=%s column=%s error=%s",
+                    table.name,
+                    column.name,
+                    exc,
+                )
+                continue
             added_columns.append(f"{table.name}.{column.name}")
             existing_columns.add(column.name)
+
+        existing_indexes = {
+            index["name"]
+            for index in existing_indexes_by_table.get((None, table.name), [])
+        }
         for index in table.indexes:
+            if not index.name or index.name in existing_indexes:
+                continue
             try:
-                index.create(conn, checkfirst=True)
-            except Exception:
+                with conn.begin_nested():
+                    conn.execute(text(str(CreateIndex(index).compile(dialect=conn.dialect))))
+            except Exception as exc:
                 logger.warning(
-                    "schema_sync.index_creation_skipped table=%s index=%s",
+                    "schema_sync.index_creation_skipped table=%s index=%s error=%s",
                     table.name,
                     index.name,
-                    exc_info=True,
+                    exc,
                 )
 
     if added_columns:
@@ -127,3 +161,29 @@ def sync_schema(conn: Connection) -> list[str]:
             ",".join(added_columns),
         )
     return added_columns
+
+
+def _alembic_head() -> str | None:
+    from alembic.config import Config
+    from alembic.script import ScriptDirectory
+
+    backend_dir = Path(__file__).resolve().parents[2]
+    config = Config(str(backend_dir / "alembic.ini"))
+    config.set_main_option("script_location", str(backend_dir / "alembic"))
+    return ScriptDirectory.from_config(config).get_current_head()
+
+
+def stamp_alembic_head(conn: Connection) -> str | None:
+    """Mark the repaired schema as current without opening another DB connection."""
+    head = _alembic_head()
+    if not head:
+        return None
+    conn.execute(
+        text(
+            "CREATE TABLE IF NOT EXISTS alembic_version "
+            "(version_num VARCHAR(32) NOT NULL PRIMARY KEY)"
+        )
+    )
+    conn.execute(text("DELETE FROM alembic_version"))
+    conn.execute(text("INSERT INTO alembic_version (version_num) VALUES (:head)"), {"head": head})
+    return head
