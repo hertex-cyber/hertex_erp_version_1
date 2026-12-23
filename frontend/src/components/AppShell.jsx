@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import {
   Bell,
@@ -36,6 +36,8 @@ function Brand({ compact = false }) {
 function SidebarContent({ collapsed, onNavigate, onCollapse }) {
   const auth = useAuth()
   const [query, setQuery] = useState('')
+  const [hasMore, setHasMore] = useState(false)
+  const navRef = useRef(null)
   const location = useLocation()
 
   const groups = useMemo(() => {
@@ -49,6 +51,17 @@ function SidebarContent({ collapsed, onNavigate, onCollapse }) {
       },
     ].filter((group) => group.items.length)
   }, [auth, query])
+
+  const updateScrollHint = useCallback(() => {
+    const el = navRef.current
+    if (el) setHasMore(el.scrollTop + el.clientHeight < el.scrollHeight - 8)
+  }, [])
+
+  useEffect(() => {
+    updateScrollHint()
+    window.addEventListener('resize', updateScrollHint)
+    return () => window.removeEventListener('resize', updateScrollHint)
+  }, [groups, collapsed, updateScrollHint])
 
   return (
     <div className="flex h-full flex-col">
@@ -80,47 +93,54 @@ function SidebarContent({ collapsed, onNavigate, onCollapse }) {
         </div>
       )}
 
-      <nav className="flex-1 overflow-y-auto px-3 py-4 [scrollbar-width:thin]">
-        {groups.map((group) => (
-          <div key={group.label} className="mb-5">
-            {!collapsed && <p className="mb-2 px-2.5 text-[9px] font-bold uppercase tracking-[0.22em] text-white/30">{group.label}</p>}
-            <div className="space-y-0.5">
-              {group.items.map((item) => {
-                const Icon = item.icon
-                return (
-                  <NavLink
-                    key={item.to}
-                    to={item.to}
-                    end={item.end}
-                    title={collapsed ? item.label : undefined}
-                    onClick={onNavigate}
-                    className={({ isActive }) =>
-                      cn(
-                        'group relative flex items-center gap-3 rounded-xl px-2.5 py-2.5 text-[13px] font-medium transition',
-                        collapsed && 'justify-center px-0',
-                        isActive
-                          ? 'bg-white/[0.11] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]'
-                          : 'text-white/55 hover:bg-white/[0.06] hover:text-white/90',
-                      )
-                    }
-                  >
-                    {({ isActive }) => (
-                      <>
-                        <Icon size={17} strokeWidth={isActive ? 2.2 : 1.8} className={cn('shrink-0', isActive ? 'text-gold' : 'text-white/45 group-hover:text-white/75')} />
-                        {!collapsed && <span className="truncate">{item.label}</span>}
-                        {!collapsed && isActive && <span className="ml-auto h-1.5 w-1.5 rounded-full bg-gold" />}
-                      </>
-                    )}
-                  </NavLink>
-                )
-              })}
+      <div className="relative flex-1 overflow-hidden">
+        <nav ref={navRef} onScroll={updateScrollHint} className="nav-scroll h-full overflow-y-auto px-3 py-4">
+          {groups.map((group) => (
+            <div key={group.label} className="mb-5">
+              {!collapsed && <p className="mb-2 px-2.5 text-[9px] font-bold uppercase tracking-[0.22em] text-white/30">{group.label}</p>}
+              <div className="space-y-0.5">
+                {group.items.map((item) => {
+                  const Icon = item.icon
+                  return (
+                    <NavLink
+                      key={item.to}
+                      to={item.to}
+                      end={item.end}
+                      title={collapsed ? item.label : undefined}
+                      onClick={onNavigate}
+                      className={({ isActive }) =>
+                        cn(
+                          'group relative flex items-center gap-3 rounded-xl px-2.5 py-2.5 text-[13px] font-medium transition',
+                          collapsed && 'justify-center px-0',
+                          isActive
+                            ? 'bg-white/[0.11] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]'
+                            : 'text-white/55 hover:bg-white/[0.06] hover:text-white/90',
+                        )
+                      }
+                    >
+                      {({ isActive }) => (
+                        <>
+                          <Icon size={17} strokeWidth={isActive ? 2.2 : 1.8} className={cn('shrink-0', isActive ? 'text-gold' : 'text-white/45 group-hover:text-white/75')} />
+                          {!collapsed && <span className="truncate">{item.label}</span>}
+                          {!collapsed && isActive && <span className="ml-auto h-1.5 w-1.5 rounded-full bg-gold" />}
+                        </>
+                      )}
+                    </NavLink>
+                  )
+                })}
+              </div>
             </div>
+          ))}
+          {!groups.length && (
+            <p className="px-3 text-xs text-white/40">No modules match “{query}”.</p>
+          )}
+        </nav>
+        {hasMore && !collapsed && (
+          <div className="pointer-events-none absolute inset-x-0 bottom-0 flex h-12 items-end justify-center bg-gradient-to-t from-[#020203] via-[#020203]/80 to-transparent pb-1">
+            <ChevronDown size={14} className="text-white/50" />
           </div>
-        ))}
-        {!groups.length && (
-          <p className="px-3 text-xs text-white/40">No modules match “{query}”.</p>
         )}
-      </nav>
+      </div>
 
       <div className={cn('border-t border-white/10 p-3', collapsed && 'px-2')}>
         <MiniProfile collapsed={collapsed} />
@@ -239,12 +259,20 @@ export default function AppShell() {
   const [collapsed, setCollapsed] = useState(false)
   const [mobileOpen, setMobileOpen] = useState(false)
   const [paletteOpen, setPaletteOpen] = useState(false)
+  const [scrolled, setScrolled] = useState(false)
   const location = useLocation()
   const { user, isSuperuser } = useAuth()
 
   useEffect(() => {
     setMobileOpen(false)
   }, [location.pathname])
+
+  useEffect(() => {
+    const onScroll = () => setScrolled(window.scrollY > 8)
+    onScroll()
+    window.addEventListener('scroll', onScroll, { passive: true })
+    return () => window.removeEventListener('scroll', onScroll)
+  }, [])
 
   useEffect(() => {
     const onKey = (event) => {
@@ -302,7 +330,7 @@ export default function AppShell() {
       )}
 
       <div className={cn('flex min-w-0 flex-1 flex-col transition-[padding] duration-300', collapsed ? 'lg:pl-[76px]' : 'lg:pl-[268px]')}>
-        <header className="glass sticky top-0 z-30 flex h-[74px] items-center gap-3 border-b border-line/80 px-4 sm:px-6 lg:px-8">
+        <header data-scrolled={scrolled} className="glass app-header sticky top-0 z-30 flex h-[74px] items-center gap-3 border-b border-line/80 px-4 sm:px-6 lg:px-8">
           <button
             type="button"
             className="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-line bg-surface text-ink-soft lg:hidden"
