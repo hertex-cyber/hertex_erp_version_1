@@ -49,7 +49,7 @@ class WebhookEvent(BaseModel, TenantMixin):
 
     provider: Mapped[str] = mapped_column(String(40), nullable=False, index=True)
     event_type: Mapped[str] = mapped_column(String(60), nullable=False, index=True)
-    external_event_id: Mapped[str] = mapped_column(String(160), nullable=False, index=True)
+    external_event_id: Mapped[str] = mapped_column(String(512), nullable=False, index=True)
     payload_hash: Mapped[str] = mapped_column(String(64), nullable=False)
     signature_valid: Mapped[bool] = mapped_column(default=False, nullable=False)
     status: Mapped[str] = mapped_column(String(30), default="received", nullable=False, index=True)

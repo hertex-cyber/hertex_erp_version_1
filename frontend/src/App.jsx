@@ -15,6 +15,7 @@ const Reports = lazy(() => import('./pages/Reports'))
 const Pos = lazy(() => import('./pages/Pos'))
 const Support = lazy(() => import('./pages/Support'))
 const Assistant = lazy(() => import('./pages/Assistant'))
+const AiCallingOverview = lazy(() => import('./pages/AiCalling'))
 const Security = lazy(() => import('./pages/Security'))
 const NotFound = lazy(() => import('./pages/NotFound'))
 
@@ -260,6 +261,7 @@ export default function App() {
         <Route element={<ProtectedRoute />}>
           <Route index element={<Page><Dashboard /></Page>} />
           <Route path="/assistant" element={<Page><Assistant /></Page>} />
+          <Route path="/ai-calling" element={<Page><AiCallingOverview /></Page>} />
 
           <Route path="/crm/companies" element={<Page><CompaniesPage /></Page>} />
           <Route path="/crm/contacts" element={<Page><ContactsPage /></Page>} />

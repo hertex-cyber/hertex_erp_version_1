@@ -1,3 +1,4 @@
+import asyncio
 import logging
 from contextlib import asynccontextmanager
 
@@ -9,17 +10,32 @@ from app.api.v1.router import api_router
 from app.core.config import settings
 from app.core.exceptions import register_exception_handlers
 from app.core.middleware import CorrelationIdMiddleware, SecurityHeadersMiddleware
-from app.db.registry import Base
+from app.db.schema_sync import stamp_alembic_head, sync_schema
 from app.db.session import engine
 
 logger = logging.getLogger("hertex")
 
 
+async def _repair_schema_background() -> None:
+    try:
+        async with engine.connect() as raw_conn:
+            conn = await raw_conn.execution_options(isolation_level="AUTOCOMMIT")
+            added = await conn.run_sync(sync_schema)
+        logger.info("database.tables.ready added_columns=%s", len(added))
+        if settings.ENVIRONMENT != "test":
+            try:
+                async with engine.begin() as conn:
+                    await conn.run_sync(stamp_alembic_head)
+            except Exception:
+                logger.exception("database.alembic_stamp_failed")
+    except Exception:
+        logger.exception("database.schema_repair_failed")
+
+
 async def bootstrap_database() -> None:
-    if settings.AUTO_CREATE_TABLES:
-        async with engine.begin() as conn:
-            await conn.run_sync(Base.metadata.create_all)
-        logger.info("database.tables.ready")
+    sync_existing_schema = settings.AUTO_CREATE_TABLES or settings.ENVIRONMENT == "development"
+    if sync_existing_schema:
+        asyncio.create_task(_repair_schema_background())
     if settings.AUTO_SEED:
         from app.db.seed import seed_all
 
@@ -46,13 +62,6 @@ def create_app() -> FastAPI:
         lifespan=lifespan,
     )
 
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=settings.cors_origins,
-        allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
-    )
     app.add_middleware(GZipMiddleware, minimum_size=1024)
     app.add_middleware(SecurityHeadersMiddleware)
     app.add_middleware(CorrelationIdMiddleware)
@@ -67,13 +76,20 @@ def create_app() -> FastAPI:
             "service": settings.PROJECT_NAME,
             "version": settings.VERSION,
             "environment": settings.ENVIRONMENT,
+            "build": "schema-sync-5",
         }
 
     @app.get("/", include_in_schema=False)
     async def root() -> dict[str, str]:
         return {"service": settings.PROJECT_NAME, "docs": "/docs", "health": "/health"}
 
-    return app
+    return CORSMiddleware(
+        app=app,
+        allow_origins=settings.cors_origins,
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
 
 
 app = create_app()

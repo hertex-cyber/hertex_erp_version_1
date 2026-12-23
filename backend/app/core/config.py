@@ -50,6 +50,13 @@ class Settings(BaseSettings):
     INTEGRATION_LIVE_CALLS_ENABLED: bool = False
     INTEGRATION_HTTP_TIMEOUT_SECONDS: float = 15.0
     INTEGRATION_HTTP_MAX_RETRIES: int = 3
+    AI_CALLING_PUBLIC_BASE_URL: str = "http://localhost:8000"
+    AI_CALLING_WORKER_LEASE_SECONDS: int = 120
+    AI_CALLING_VOICE_RUNTIME_APPROVED: bool = False
+    GEMINI_API_KEY: str | None = None
+    GEMINI_LIVE_MODEL: str = "gemini-2.5-flash-native-audio-preview-12-2025"
+    AI_CALLING_VOICE_MAX_SESSIONS: int = 20
+    AI_CALLING_VOICE_MAX_FRAME_BYTES: int = 4096
 
     AUTO_CREATE_TABLES: bool = False
     AUTO_SEED: bool = False

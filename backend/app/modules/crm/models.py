@@ -728,9 +728,9 @@ class SocialMessage(TenantBaseModel):
     account_id: Mapped[UUID] = mapped_column(
         PGUUID(as_uuid=True), ForeignKey("crm_social_accounts.id", ondelete="CASCADE"), nullable=False, index=True
     )
-    external_message_id: Mapped[str] = mapped_column(String(160), nullable=False, index=True)
+    external_message_id: Mapped[str] = mapped_column(String(512), nullable=False, index=True)
     direction: Mapped[str] = mapped_column(String(20), default="inbound", nullable=False, index=True)
-    author_external_id: Mapped[Optional[str]] = mapped_column(String(160), nullable=True, index=True)
+    author_external_id: Mapped[Optional[str]] = mapped_column(String(512), nullable=True, index=True)
     contact_id: Mapped[Optional[UUID]] = mapped_column(
         PGUUID(as_uuid=True), ForeignKey("crm_contacts.id", ondelete="SET NULL"), nullable=True, index=True
     )
@@ -749,7 +749,7 @@ class SocialPost(TenantBaseModel):
     media_refs: Mapped[list[Any]] = mapped_column(JSON, default=list, nullable=False)
     status: Mapped[str] = mapped_column(String(30), default="draft", nullable=False, index=True)
     scheduled_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
-    external_post_id: Mapped[Optional[str]] = mapped_column(String(160), nullable=True, index=True)
+    external_post_id: Mapped[Optional[str]] = mapped_column(String(512), nullable=True, index=True)
     approved_by_id: Mapped[Optional[UUID]] = mapped_column(
         PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )
@@ -782,9 +782,9 @@ class InboxAssignment(TenantBaseModel):
         ),
     )
 
-    conversation_key: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    conversation_key: Mapped[str] = mapped_column(String(512), nullable=False, index=True)
     channel: Mapped[str] = mapped_column(String(40), nullable=False, index=True)
-    external_ref: Mapped[Optional[str]] = mapped_column(String(160), nullable=True, index=True)
+    external_ref: Mapped[Optional[str]] = mapped_column(String(512), nullable=True, index=True)
     lead_id: Mapped[Optional[UUID]] = mapped_column(
         PGUUID(as_uuid=True), ForeignKey("crm_leads.id", ondelete="SET NULL"), nullable=True, index=True
     )
@@ -874,7 +874,7 @@ class LeadTouchpoint(TenantBaseModel):
     creative_ref: Mapped[Optional[str]] = mapped_column(String(160), nullable=True)
     click_id: Mapped[Optional[str]] = mapped_column(String(160), nullable=True, index=True)
     landing_page: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
-    external_ref: Mapped[Optional[str]] = mapped_column(String(160), nullable=True, index=True)
+    external_ref: Mapped[Optional[str]] = mapped_column(String(512), nullable=True, index=True)
     touchpoint_key: Mapped[str] = mapped_column(String(160), nullable=False, index=True)
     first_touch: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False, index=True)
     occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)

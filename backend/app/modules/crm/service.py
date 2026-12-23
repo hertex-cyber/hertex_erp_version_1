@@ -518,6 +518,22 @@ async def enqueue_outbox(
     )
     db.add(event)
     await db.flush()
+    if event_type == "lead.created" and entity_id is not None:
+        try:
+            from app.modules.ai_calling.event_service import mirror_crm_lead_event
+
+            await mirror_crm_lead_event(
+                db,
+                tenant_id=tenant_id,
+                lead_id=entity_id,
+                payload=payload,
+                correlation_id=correlation_id or event.correlation_id,
+            )
+        except Exception:
+            logger.exception(
+                "crm.lead_created_ai_calling_mirror_failed",
+                extra={"tenant_id": str(tenant_id), "lead_id": str(entity_id)},
+            )
     return event
 
 

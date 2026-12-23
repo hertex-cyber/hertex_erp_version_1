@@ -6,6 +6,7 @@ MENU_KEYS = {
     "dashboard",
     "assistant",
     "crm",
+    "ai_calling",
     "sales",
     "pos",
     "inventory",
@@ -35,6 +36,7 @@ async def test_menu_catalog_and_feature_flags_are_exposed(client, auth):
         "features.module.pos.enabled",
         "features.module.marketing.enabled",
         "features.module.support.enabled",
+        "features.module.ai_calling.enabled",
     ):
         assert key in body["feature_flags"]
         assert isinstance(body["feature_flags"][key], bool)
