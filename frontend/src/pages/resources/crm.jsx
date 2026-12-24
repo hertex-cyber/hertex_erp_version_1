@@ -37,7 +37,7 @@ import { api, apiErrorMessage } from '../../lib/api'
 import { dateLabel, dateTimeLabel, num, pct } from '../../lib/format'
 import { useAuth } from '../../store/auth'
 import { toast } from '../../store/toast'
-import { Avatar, EmptyState, KpiCard, LoadingBlock, Modal, PageHeader, SectionCard, Spinner } from '../../components/ui'
+import { Avatar, Badge, EmptyState, KpiCard, LoadingBlock, Modal, PageHeader, SectionCard, Spinner } from '../../components/ui'
 
 async function postAction(path, successTitle, successMessage, payload = {}) {
   try {
