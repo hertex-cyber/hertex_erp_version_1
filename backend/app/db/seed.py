@@ -571,6 +571,33 @@ async def seed_demo(db, tenant: Tenant, admin: User) -> None:
     )
 
 
+async def sync_rbac(db=None) -> dict[str, int]:
+    """Upsert the permission catalog and refresh built-in system role templates.
+
+    This is safe to run on every deploy: it never creates demo tenants/data and
+    leaves tenant-defined custom roles untouched. Built-in roles are shared by
+    tenants, so refreshing them grants new tenant-scoped features consistently
+    to every workspace using the standard role templates.
+    """
+    owned = db is None
+    session = db
+    if owned:
+        session = AsyncSessionLocal()
+    assert session is not None
+    try:
+        permissions = await seed_permissions(session)
+        roles = await seed_roles(session, permissions)
+        await session.commit()
+        return {
+            "permissions": len(permissions),
+            "roles": len(roles),
+            "tenant_admin_permissions": len(role_templates()["tenant_admin"]["codes"]),
+        }
+    finally:
+        if owned:
+            await session.close()
+
+
 async def seed_all() -> None:
     async with AsyncSessionLocal() as db:
         permissions = await seed_permissions(db)

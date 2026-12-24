@@ -62,6 +62,7 @@ class Settings(BaseSettings):
 
     AUTO_CREATE_TABLES: bool = False
     AUTO_SEED: bool = False
+    RBAC_SYNC_ON_STARTUP: bool = True
     SEED_DEMO_DATA: bool = True
 
     SEED_ADMIN_EMAIL: str = "admin@hertex.dev"

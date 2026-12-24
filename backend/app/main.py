@@ -41,6 +41,16 @@ async def bootstrap_database() -> None:
 
         await seed_all()
         logger.info("database.seed.complete")
+    elif settings.RBAC_SYNC_ON_STARTUP:
+        from app.db.seed import sync_rbac
+
+        summary = await sync_rbac()
+        logger.info(
+            "database.rbac.synced permissions=%s roles=%s tenant_admin_permissions=%s",
+            summary["permissions"],
+            summary["roles"],
+            summary["tenant_admin_permissions"],
+        )
 
 
 @asynccontextmanager
