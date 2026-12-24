@@ -13,6 +13,7 @@ from app.db.session import AsyncSessionLocal
 from app.modules.ai_calling.models import CallingCallJob, CallingProviderConnection
 from app.modules.ai_calling.provider_contract import (
     CallingProvider,
+    ProviderCallRequest,
     ProviderError,
 )
 from app.modules.ai_calling.provider_service import _validate_twilio_urls
@@ -698,3 +699,53 @@ async def test_production_provider_credentials_require_strong_encryption_key(cli
                 "webhook_base_url": "https://192.168.1.5",
             }
         )
+
+
+
+@pytest.mark.asyncio
+async def test_twilio_initiate_call_sends_async_form_with_callback_events(monkeypatch):
+    import httpx
+
+    captured = {}
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        captured["url"] = str(request.url)
+        captured["body"] = request.content.decode()
+        return httpx.Response(
+            200,
+            json={
+                "sid": "CA123456",
+                "status": "queued",
+            },
+        )
+
+    real_async_client = httpx.AsyncClient
+
+    def transport_client(*args, **kwargs):
+        kwargs["transport"] = httpx.MockTransport(handler)
+        return real_async_client(*args, **kwargs)
+
+    monkeypatch.setattr(
+        "app.modules.ai_calling.providers_twilio.httpx.AsyncClient",
+        transport_client,
+    )
+    provider = TwilioProvider(
+        {"account_sid": "AC123", "auth_token": "twilio-auth-token"},
+        {"from_number": "+15005550006"},
+    )
+    result = await provider.initiate_call(
+        ProviderCallRequest(
+            call_id="call-1",
+            to_number="+919747913218",
+            from_number="+15005550006",
+            reference="calling:call-1",
+            callback_url="https://erp.example.com/api/v1/ai-calling/webhooks/twilio",
+            metadata={"voice_url": "https://voice.example.com/api/v1/ai-calling/voice/outbound"},
+        )
+    )
+    assert result.provider_call_id == "CA123456"
+    assert result.status == "queued"
+    assert captured["url"].endswith("/Accounts/AC123/Calls.json")
+    assert "StatusCallbackEvent=initiated" in captured["body"]
+    assert captured["body"].count("StatusCallbackEvent=") == 4
+    assert "Url=https%3A%2F%2Fvoice.example.com" in captured["body"]

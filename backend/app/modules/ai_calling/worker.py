@@ -194,7 +194,7 @@ async def _dispatch_job(
             error_message="The call's provider connection is not active",
         )
         return "dead_letter"
-    if connection.provider != "sandbox" and not voice_runtime_ready():
+    if connection.provider != "sandbox" and not await voice_runtime_ready(db, call.tenant_id):
         job.status = "queued"
         job.attempts = max(0, job.attempts - 1)
         job.scheduled_at = now + timedelta(minutes=1)

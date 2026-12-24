@@ -27,6 +27,10 @@ from app.modules.crm.service import (
 )
 from app.modules.identity.models import Tenant, User
 from app.modules.integrations.adapters import MetaLeadAdapter
+from app.modules.integrations.meta_credentials import (
+    resolve_meta_webhook_app_secret,
+    resolve_meta_webhook_verify_token,
+)
 from app.modules.integrations.models import ChannelBinding, ChannelMessage, WebhookEvent
 from app.modules.integrations.schemas import (
     ChannelBindingCreate,
@@ -306,10 +310,53 @@ async def meta_webhook_verify(request: Request):
     return PlainTextResponse("verification failed", status_code=403)
 
 
+@router.get(
+    "/meta/webhook/{tenant_id}",
+    response_class=PlainTextResponse,
+    tags=["Integrations · Meta"],
+)
+async def meta_tenant_webhook_verify(
+    tenant_id: UUID,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+):
+    params = request.query_params
+    verify_token = await resolve_meta_webhook_verify_token(db, tenant_id)
+    if (
+        params.get("hub.mode") == "subscribe"
+        and verify_token
+        and params.get("hub.verify_token") == verify_token
+    ):
+        return PlainTextResponse(params.get("hub.challenge", ""))
+    return PlainTextResponse("verification failed", status_code=403)
+
+
 @router.post("/meta/webhook", tags=["Integrations · Meta"])
 async def meta_social_webhook(request: Request, db: AsyncSession = Depends(get_db)):
+    return await _verify_and_process_meta_webhook(request, db, tenant_id=None)
+
+
+@router.post("/meta/webhook/{tenant_id}", tags=["Integrations · Meta"])
+async def meta_tenant_social_webhook(
+    tenant_id: UUID, request: Request, db: AsyncSession = Depends(get_db)
+):
+    return await _verify_and_process_meta_webhook(request, db, tenant_id=tenant_id)
+
+
+async def _verify_and_process_meta_webhook(
+    request: Request, db: AsyncSession, *, tenant_id: UUID | None
+):
     raw = await request.body()
-    signature_valid = verify_meta_signature(raw, request.headers.get("x-hub-signature-256"))
+    signing_secret = None
+    if tenant_id is not None:
+        signing_secret = await resolve_meta_webhook_app_secret(db, tenant_id)
+        if not signing_secret:
+            raise ForbiddenError("Meta app secret is not configured for this workspace")
+    signature_valid = verify_meta_signature(
+        raw,
+        request.headers.get("x-hub-signature-256"),
+        secret=signing_secret,
+    )
     if not signature_valid:
         raise ForbiddenError("Invalid Meta webhook signature")
     try:
@@ -318,7 +365,14 @@ async def meta_social_webhook(request: Request, db: AsyncSession = Depends(get_d
         raise ForbiddenError("Invalid Meta webhook payload") from exc
     if not isinstance(payload, dict):
         raise ForbiddenError("Invalid Meta webhook payload")
+    return await _process_meta_social_webhook(
+        db, payload, tenant_id_hint=tenant_id
+    )
 
+
+async def _process_meta_social_webhook(
+    db: AsyncSession, payload: dict[str, Any], *, tenant_id_hint: UUID | None = None
+):
     received = 0
     duplicates = 0
     for entry in payload.get("entry", []):
@@ -326,11 +380,14 @@ async def meta_social_webhook(request: Request, db: AsyncSession = Depends(get_d
             continue
         external_account_id = str(entry.get("id") or "")
         channel = "instagram" if payload.get("object") == "instagram" else "facebook"
-        tenant_id = await resolve_tenant_id(db, "meta", external_account_id)
-        if tenant_id is None:
-            if settings.ENVIRONMENT == "production":
-                raise ForbiddenError("No tenant mapping for Meta account")
-            continue
+        if tenant_id_hint is not None:
+            tenant_id = tenant_id_hint
+        else:
+            tenant_id = await resolve_tenant_id(db, "meta", external_account_id)
+            if tenant_id is None:
+                if settings.ENVIRONMENT == "production":
+                    raise ForbiddenError("No tenant mapping for Meta account")
+                continue
         account = await db.scalar(
             select(SocialAccount).where(
                 SocialAccount.tenant_id == tenant_id,

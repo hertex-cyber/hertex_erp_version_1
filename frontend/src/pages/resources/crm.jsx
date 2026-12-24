@@ -1049,6 +1049,39 @@ export function SocialAccountsPage() {
   const [loading, setLoading] = useState(true)
   const [connecting, setConnecting] = useState(false)
   const [error, setError] = useState('')
+  const [metaConfig, setMetaConfig] = useState(null)
+  const [metaSaving, setMetaSaving] = useState(false)
+  const [metaTesting, setMetaTesting] = useState(false)
+  const [metaError, setMetaError] = useState('')
+  const [metaNotice, setMetaNotice] = useState('')
+  const [metaForm, setMetaForm] = useState({
+    appId: '',
+    appSecret: '',
+    redirectUri: '',
+    configId: '',
+    webhookVerifyToken: '',
+  })
+
+  async function loadMetaConfig() {
+    setMetaError('')
+    try {
+      const { data } = await api.get('/integrations/social/meta/config')
+      setMetaConfig(data)
+    } catch (requestError) {
+      setMetaError(apiErrorMessage(requestError, 'Could not load Meta app configuration.'))
+    }
+  }
+
+  useEffect(() => {
+    if (!metaConfig) return
+    setMetaForm({
+      appId: metaConfig.app_id || '',
+      appSecret: '',
+      redirectUri: metaConfig.redirect_uri || metaConfig.suggested_redirect_uri || '',
+      configId: metaConfig.config_id || '',
+      webhookVerifyToken: '',
+    })
+  }, [metaConfig])
 
   const refresh = async () => {
     setLoading(true)
@@ -1065,6 +1098,7 @@ export function SocialAccountsPage() {
 
   useEffect(() => {
     refresh()
+    loadMetaConfig()
     const params = new URLSearchParams(window.location.search)
     const status = params.get('connection')
     if (status) {
@@ -1110,6 +1144,45 @@ export function SocialAccountsPage() {
     }
   }
 
+  const saveMetaConfig = async (event) => {
+    event.preventDefault()
+    setMetaSaving(true)
+    setMetaError('')
+    setMetaNotice('')
+    try {
+      const payload = {
+        app_id: metaForm.appId.trim(),
+        redirect_uri: metaForm.redirectUri.trim(),
+        config_id: metaForm.configId.trim(),
+      }
+      if (metaForm.appSecret.trim()) payload.app_secret = metaForm.appSecret.trim()
+      if (metaForm.webhookVerifyToken.trim()) payload.webhook_verify_token = metaForm.webhookVerifyToken.trim()
+      const { data } = await api.put('/integrations/social/meta/config', payload)
+      setMetaConfig(data)
+      setMetaNotice('Meta app credentials saved for this workspace.')
+      toast.success('Meta app configured', 'Customer-owned Meta app credentials are encrypted and active.')
+    } catch (requestError) {
+      setMetaError(apiErrorMessage(requestError, 'Could not save Meta app configuration.'))
+    } finally {
+      setMetaSaving(false)
+    }
+  }
+
+  const testMetaConfig = async () => {
+    setMetaTesting(true)
+    setMetaError('')
+    setMetaNotice('')
+    try {
+      await api.post('/integrations/social/meta/config/validate', {})
+      setMetaNotice('Meta app credentials were accepted by Meta.')
+      toast.success('Meta app verified', 'Meta accepted the configured app credentials.')
+    } catch (requestError) {
+      setMetaError(apiErrorMessage(requestError, 'Meta app credentials could not be verified.'))
+    } finally {
+      setMetaTesting(false)
+    }
+  }
+
   const disconnect = async (account) => {
     try {
       await api.post(`/integrations/social/meta/accounts/${account.id}/disconnect`)
@@ -1140,6 +1213,108 @@ export function SocialAccountsPage() {
           </>
         }
       />
+      {can('crm.socialaccount.create') && (
+        <SectionCard
+          title="Meta app configuration"
+          description="Connect your own Meta app so OAuth, webhook verification and connected assets are scoped to this workspace."
+          bodyClassName="p-5"
+        >
+          {metaError && <p role="alert" className="mb-3 text-sm text-rose-600">{metaError}</p>}
+          {metaNotice && <p role="status" className="mb-3 text-xs font-semibold text-emerald-700">{metaNotice}</p>}
+          {metaConfig && (
+            <>
+              <div className="mb-4 flex flex-wrap items-center gap-2 text-xs">
+                <Badge tone={metaConfig.oauth_ready ? 'positive' : 'warning'}>
+                  {metaConfig.oauth_ready ? 'OAuth ready' : 'OAuth incomplete'}
+                </Badge>
+                <Badge tone={metaConfig.webhook_ready ? 'positive' : 'warning'}>
+                  {metaConfig.webhook_ready ? 'Webhook ready' : 'Webhook incomplete'}
+                </Badge>
+                <span className="text-muted">
+                  Source: {metaConfig.source === 'tenant' ? 'Workspace app' : 'Platform env fallback'}
+                </span>
+              </div>
+              <div className="mb-4 grid gap-3 rounded-xl bg-surface-2 p-3 text-xs">
+                <div>
+                  <p className="font-semibold text-ink">OAuth redirect URI</p>
+                  <code className="mt-1 block break-all rounded bg-white/60 p-2 text-[11px] text-ink-soft">{metaConfig.oauth_callback_url}</code>
+                </div>
+                <div>
+                  <p className="font-semibold text-ink">Webhook callback URL</p>
+                  <code className="mt-1 block break-all rounded bg-white/60 p-2 text-[11px] text-ink-soft">{metaConfig.webhook_url}</code>
+                </div>
+              </div>
+            </>
+          )}
+          <form className="grid gap-3 sm:grid-cols-2" onSubmit={saveMetaConfig}>
+            <label className="text-xs font-semibold text-ink-soft">
+              Meta app ID
+              <input
+                className="input mt-1"
+                required
+                autoComplete="off"
+                value={metaForm.appId}
+                onChange={(event) => setMetaForm((current) => ({ ...current, appId: event.target.value }))}
+              />
+            </label>
+            <label className="text-xs font-semibold text-ink-soft">
+              Meta app secret
+              <input
+                className="input mt-1"
+                type="password"
+                autoComplete="new-password"
+                required={!metaConfig?.app_secret_configured || metaConfig?.source !== 'tenant'}
+                placeholder={metaConfig?.app_secret_configured ? `Saved: ${metaConfig.app_secret_mask}` : 'Required for workspace app'}
+                value={metaForm.appSecret}
+                onChange={(event) => setMetaForm((current) => ({ ...current, appSecret: event.target.value }))}
+              />
+            </label>
+            <label className="text-xs font-semibold text-ink-soft">
+              OAuth redirect URI
+              <input
+                className="input mt-1"
+                required
+                type="url"
+                value={metaForm.redirectUri}
+                onChange={(event) => setMetaForm((current) => ({ ...current, redirectUri: event.target.value }))}
+              />
+            </label>
+            <label className="text-xs font-semibold text-ink-soft">
+              Facebook Login config ID
+              <input
+                className="input mt-1"
+                required
+                autoComplete="off"
+                value={metaForm.configId}
+                onChange={(event) => setMetaForm((current) => ({ ...current, configId: event.target.value }))}
+              />
+            </label>
+            <label className="text-xs font-semibold text-ink-soft sm:col-span-2">
+              Webhook verify token
+              <input
+                className="input mt-1"
+                type="password"
+                autoComplete="new-password"
+                required={!metaConfig?.webhook_verify_token_configured || metaConfig?.source !== 'tenant'}
+                placeholder={metaConfig?.webhook_verify_token_configured ? `Saved: ${metaConfig.webhook_verify_token_mask}` : 'Required for workspace webhook'}
+                value={metaForm.webhookVerifyToken}
+                onChange={(event) => setMetaForm((current) => ({ ...current, webhookVerifyToken: event.target.value }))}
+              />
+            </label>
+            <div className="flex flex-wrap items-center gap-2 sm:col-span-2">
+              <button type="submit" className="btn-primary" disabled={metaSaving}>
+                {metaSaving ? <Spinner className="h-4 w-4" /> : null}
+                Save Meta app
+              </button>
+              <button type="button" className="btn-secondary" disabled={!metaConfig?.oauth_ready || metaTesting} onClick={() => void testMetaConfig()}>
+                {metaTesting ? <Spinner className="h-4 w-4" /> : null}
+                Test Meta app
+              </button>
+              <span className="text-xs text-muted">Secrets are write-only and encrypted. Copy both callback URLs into the matching Meta app settings.</span>
+            </div>
+          </form>
+        </SectionCard>
+      )}
       {error ? (
         <div className="card p-6 text-sm font-semibold text-rose-600">{error}</div>
       ) : loading ? (

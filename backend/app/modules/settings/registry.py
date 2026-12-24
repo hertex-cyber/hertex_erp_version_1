@@ -67,14 +67,21 @@ def _d(**kwargs) -> SettingDescriptor:
     return SettingDescriptor(**kwargs)
 
 
-def _secret(key: str, label: str, *, aliases: tuple[str, ...] = ()) -> SettingDescriptor:
+def _secret(
+    key: str,
+    label: str,
+    *,
+    aliases: tuple[str, ...] = (),
+    module: str = "integrations",
+    help: str = "Encrypted integration credential; writes are masked and audited.",
+) -> SettingDescriptor:
     return _d(
         key=key,
         type="secret",
         default="",
-        module="integrations",
+        module=module,
         label=label,
-        help="Encrypted integration credential; writes are masked and audited.",
+        help=help,
         scopes=("tenant",),
         critical=True,
         data_impact="dpdp",
@@ -658,6 +665,12 @@ DESCRIPTORS: tuple[SettingDescriptor, ...] = (
         max=3650,
         data_impact="retention",
     ),
+    _secret(
+        "ai_calling.gemini.api_key",
+        "Gemini Live API key",
+        module="ai_calling",
+        help="Tenant-owned Google Gemini API key used for AI Calling voice sessions. Write-only; stored encrypted.",
+    ),
     _d(
         key="features.numbering.engine",
         type="bool",
@@ -808,6 +821,31 @@ DESCRIPTORS: tuple[SettingDescriptor, ...] = (
         "sap_s4hana.webhook_secret",
         "SAP Integration Suite webhook secret",
         aliases=("integrations.external.sap_s4hana.webhook_secret",),
+    ),
+    _secret(
+        "integrations.meta.app_id",
+        "Meta app ID",
+        help="Tenant-owned Meta app ID used for social account connections.",
+    ),
+    _secret(
+        "integrations.meta.app_secret",
+        "Meta app secret",
+        help="Tenant-owned Meta app secret; write-only and stored encrypted.",
+    ),
+    _secret(
+        "integrations.meta.redirect_uri",
+        "Meta OAuth redirect URI",
+        help="HTTPS callback URL configured in the tenant's Meta app.",
+    ),
+    _secret(
+        "integrations.meta.config_id",
+        "Meta OAuth config ID",
+        help="Facebook Login for Business configuration ID for the tenant's Meta app.",
+    ),
+    _secret(
+        "integrations.meta.webhook_verify_token",
+        "Meta webhook verify token",
+        help="Verify token configured in the tenant's Meta webhook subscription.",
     ),
 )
 

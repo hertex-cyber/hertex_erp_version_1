@@ -27,6 +27,9 @@ export default function AiCallingOverview() {
   const [calls, setCalls] = useState([])
   const [assessments, setAssessments] = useState([])
   const [providers, setProviders] = useState([])
+  const [voiceCredential, setVoiceCredential] = useState(null)
+  const [geminiKey, setGeminiKey] = useState('')
+  const [geminiNotice, setGeminiNotice] = useState('')
   const [errors, setErrors] = useState({})
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
@@ -79,6 +82,7 @@ export default function AiCallingOverview() {
       callsResult,
       assessmentsResult,
       providersResult,
+      voiceResult,
     ] = await Promise.allSettled([
       api.get('/ai-calling/status'),
       api.get('/ai-calling/integrations/crm/health'),
@@ -90,6 +94,7 @@ export default function AiCallingOverview() {
       api.get('/ai-calling/calls', { params: { limit: 200 } }),
       api.get('/ai-calling/assessments', { params: { limit: 200 } }),
       api.get('/ai-calling/providers'),
+      api.get('/ai-calling/voice-credentials'),
     ])
     const nextErrors = {}
     if (statusResult.status === 'fulfilled') setStatus(statusResult.value.data)
@@ -112,6 +117,8 @@ export default function AiCallingOverview() {
     else nextErrors.assessments = apiErrorMessage(assessmentsResult.reason)
     if (providersResult.status === 'fulfilled') setProviders(providersResult.value.data)
     else nextErrors.providers = apiErrorMessage(providersResult.reason)
+    if (voiceResult.status === 'fulfilled') setVoiceCredential(voiceResult.value.data)
+    else nextErrors.gemini = apiErrorMessage(voiceResult.reason)
     if (providersResult.status === 'fulfilled') {
       const savedConfig = providersResult.value.data.find((item) => item.name === 'twilio')?.connection?.config || {}
       setProviderForm((current) => ({
@@ -360,6 +367,39 @@ export default function AiCallingOverview() {
       await refresh()
     } catch (error) {
       setErrors((current) => ({ ...current, providers: apiErrorMessage(error) }))
+    } finally {
+      setUpdatingId('')
+    }
+  }
+
+  const saveGeminiKey = async (event) => {
+    event.preventDefault()
+    if (!geminiKey.trim()) return
+    setSaving(true)
+    setGeminiNotice('')
+    try {
+      await api.put('/ai-calling/voice-credentials', { api_key: geminiKey.trim() })
+      setGeminiKey('')
+      setErrors((current) => ({ ...current, gemini: '' }))
+      setGeminiNotice('Gemini Live key saved for this workspace.')
+      await refresh()
+    } catch (error) {
+      setErrors((current) => ({ ...current, gemini: apiErrorMessage(error) }))
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const validateGeminiKey = async () => {
+    setUpdatingId('gemini')
+    setGeminiNotice('')
+    try {
+      await api.post('/ai-calling/voice-credentials/validate', {})
+      setErrors((current) => ({ ...current, gemini: '' }))
+      setGeminiNotice('Gemini Live connection verified.')
+      await refresh()
+    } catch (error) {
+      setErrors((current) => ({ ...current, gemini: apiErrorMessage(error) }))
     } finally {
       setUpdatingId('')
     }
@@ -713,6 +753,54 @@ export default function AiCallingOverview() {
             </tbody>
           </table>
         )}
+      </SectionCard>
+      <SectionCard
+        title="Gemini Live voice provider"
+        description="Tenant-scoped Gemini API key used for AI voice sessions. Keys are encrypted and never returned in full."
+        className="mb-5"
+        bodyClassName="p-5"
+      >
+        {errors.gemini && <RequestError>{errors.gemini}</RequestError>}
+        {geminiNotice && <p role="status" className="mb-3 text-xs font-semibold text-emerald-700">{geminiNotice}</p>}
+        {voiceCredential && (
+          <div className="mb-4 flex flex-wrap items-center gap-3 rounded-xl bg-surface-2 p-3 text-xs">
+            <Badge tone={voiceCredential.configured ? 'positive' : 'warning'}>
+              {voiceCredential.configured ? 'Configured' : 'Not configured'}
+            </Badge>
+            <span className="text-muted">
+              Source: {voiceCredential.source === 'tenant' ? 'Workspace key' : voiceCredential.source === 'environment' ? 'Platform env fallback' : 'None'}
+            </span>
+            {voiceCredential.mask && <span className="font-mono text-ink-soft">{voiceCredential.mask}</span>}
+            <span className="text-muted">Model: {voiceCredential.model}</span>
+            {!voiceCredential.runtime_ready && voiceCredential.blockers?.length > 0 && (
+              <span className="w-full text-amber-800">{voiceCredential.blockers.join('. ')}</span>
+            )}
+          </div>
+        )}
+        <form className="flex flex-wrap items-end gap-3" onSubmit={saveGeminiKey}>
+          <label className="min-w-64 flex-1 text-xs font-semibold text-ink-soft">
+            {voiceCredential?.tenant_credential_configured ? 'Replace Gemini API key' : 'Gemini API key'}
+            <input
+              className="input mt-1"
+              type="password"
+              autoComplete="new-password"
+              placeholder="Enter Gemini API key"
+              value={geminiKey}
+              onChange={(event) => setGeminiKey(event.target.value)}
+            />
+          </label>
+          <button type="submit" className="btn-primary" disabled={saving || !geminiKey.trim()}>
+            Save Gemini key
+          </button>
+          <button
+            type="button"
+            className="btn-secondary"
+            disabled={!voiceCredential?.configured || updatingId === 'gemini'}
+            onClick={() => void validateGeminiKey()}
+          >
+            Validate Gemini
+          </button>
+        </form>
       </SectionCard>
       <div className="my-5 grid gap-5 xl:grid-cols-2">
         <SectionCard

@@ -10,7 +10,7 @@ import pytest
 from fastapi import HTTPException, Request, WebSocketDisconnect
 
 from app.core.config import settings
-from app.modules.ai_calling import voice_runtime
+from app.modules.ai_calling import provider_service, voice_runtime
 from app.modules.ai_calling.models import CallingCall
 from app.modules.ai_calling.providers_twilio import TwilioProvider
 
@@ -25,21 +25,22 @@ def test_audio_codecs_convert_twilio_and_gemini_frame_rates():
         voice_runtime.gemini_pcm_to_twilio_mulaw(b"\x00")
 
 
-def test_voice_runtime_requires_both_operator_gates_and_gemini_key(monkeypatch):
+@pytest.mark.asyncio
+async def test_voice_runtime_requires_both_operator_gates_and_gemini_key(monkeypatch):
     monkeypatch.setattr(settings, "INTEGRATION_LIVE_CALLS_ENABLED", True)
     monkeypatch.setattr(settings, "AI_CALLING_VOICE_RUNTIME_APPROVED", True)
     monkeypatch.setattr(settings, "GEMINI_API_KEY", None)
-    assert voice_runtime.voice_runtime_ready() is False
+    assert await provider_service.voice_runtime_ready(None, None) is False
     monkeypatch.setattr(settings, "GEMINI_API_KEY", "server-only-key")
-    assert voice_runtime.voice_runtime_ready() is True
+    assert await provider_service.voice_runtime_ready(None, None) is True
     monkeypatch.setattr(settings, "AI_CALLING_VOICE_RUNTIME_APPROVED", False)
-    assert voice_runtime.voice_runtime_ready() is False
+    assert await provider_service.voice_runtime_ready(None, None) is False
     monkeypatch.setattr(settings, "AI_CALLING_VOICE_RUNTIME_APPROVED", True)
     monkeypatch.setattr(settings, "ENVIRONMENT", "production")
     monkeypatch.setattr(settings, "GEMINI_LIVE_MODEL", "gemini-live-preview")
-    assert voice_runtime.voice_runtime_ready() is False
+    assert await provider_service.voice_runtime_ready(None, None) is False
     monkeypatch.setattr(settings, "GEMINI_LIVE_MODEL", "gemini-live-ga")
-    assert voice_runtime.voice_runtime_ready() is True
+    assert await provider_service.voice_runtime_ready(None, None) is True
 
 
 def test_setup_message_includes_system_prompt_and_valid_voice(monkeypatch):
@@ -58,12 +59,15 @@ def test_setup_message_includes_system_prompt_and_valid_voice(monkeypatch):
     prompt = setup["systemInstruction"]["parts"][0]["text"]
     assert "Qualify the lead and never invent prices." in prompt
     assert "This is an automated AI assistant." in prompt
-    assert setup["speechConfig"]["voiceConfig"]["prebuiltVoiceConfig"]["voiceName"] == "Kore"
+    assert (
+        setup["generationConfig"]["speechConfig"]["voiceConfig"]
+        ["prebuiltVoiceConfig"]["voiceName"] == "Kore"
+    )
 
     unsafe = json.loads(
         voice_runtime._setup_message({"identity_disclosure": "AI", "voice": "bad voice!"})
     )["setup"]
-    assert "speechConfig" not in unsafe
+    assert "speechConfig" not in unsafe["generationConfig"]
 
 
 class _FakeWebSocket:
@@ -159,8 +163,11 @@ async def test_transcript_append_continues_after_sequence_zero():
     db = _FakeDb(max_sequence=0)
     await voice_runtime._persist_transcript(
         db,
-        call,
-        [{"speaker": "customer", "start_ms": 0, "end_ms": 10, "text": "Again"}],
+        tenant_id=call.tenant_id,
+        call_id=call.id,
+        segments=[
+            {"speaker": "customer", "start_ms": 0, "end_ms": 10, "text": "Again"}
+        ],
     )
     assert db.items[0].sequence == 1
 
@@ -242,7 +249,7 @@ def _voice_request(path, query, signature):
 
 @pytest.mark.asyncio
 async def test_inbound_twilio_webhook_verifies_signature_and_binds_tenant_agent(monkeypatch):
-    monkeypatch.setattr(voice_runtime, "voice_runtime_ready", lambda: True)
+    monkeypatch.setattr(voice_runtime, "voice_runtime_platform_ready", lambda: True)
     monkeypatch.setattr(
         voice_runtime,
         "decrypt_credentials",
@@ -310,7 +317,7 @@ async def test_inbound_twilio_webhook_verifies_signature_and_binds_tenant_agent(
 
 @pytest.mark.asyncio
 async def test_outbound_twilio_webhook_verifies_call_and_connection_association(monkeypatch):
-    monkeypatch.setattr(voice_runtime, "voice_runtime_ready", lambda: True)
+    monkeypatch.setattr(voice_runtime, "voice_runtime_platform_ready", lambda: True)
     monkeypatch.setattr(
         voice_runtime,
         "decrypt_credentials",
@@ -375,7 +382,7 @@ async def test_outbound_twilio_webhook_verifies_call_and_connection_association(
 
 @pytest.mark.asyncio
 async def test_stream_stop_callback_completes_associated_call(monkeypatch):
-    monkeypatch.setattr(voice_runtime, "voice_runtime_ready", lambda: True)
+    monkeypatch.setattr(voice_runtime, "voice_runtime_platform_ready", lambda: True)
     monkeypatch.setattr(
         voice_runtime,
         "decrypt_credentials",
@@ -544,7 +551,7 @@ async def test_websocket_bridge_uses_mocked_gemini_and_persists_transcript(monke
 
     gemini = _FakeGemini()
 
-    async def fake_connect():
+    async def fake_connect(_api_key):
         return gemini
 
     async def fake_claim(_call_id, _ttl):
@@ -586,3 +593,28 @@ async def test_websocket_bridge_uses_mocked_gemini_and_persists_transcript(monke
         len(base64.b64decode(item["media"]["payload"])) <= 160
         for item in outbound_frames
     )
+
+
+@pytest.mark.asyncio
+async def test_voice_capacity_falls_back_to_local_lease_when_redis_unavailable(monkeypatch):
+    class BrokenRedis:
+        async def set(self, *args, **kwargs):
+            raise ConnectionError("redis unavailable")
+
+        async def aclose(self):
+            pass
+
+    monkeypatch.setattr(
+        voice_runtime.Redis,
+        "from_url",
+        classmethod(lambda cls, *args, **kwargs: BrokenRedis()),
+    )
+    call_id = uuid4()
+    lease = await voice_runtime.claim_voice_capacity(call_id, 120)
+    assert lease is not None
+    assert lease[0] is None
+    assert await voice_runtime.claim_voice_capacity(call_id, 120) is None
+    await voice_runtime.release_voice_capacity(lease)
+    again = await voice_runtime.claim_voice_capacity(call_id, 120)
+    assert again is not None
+    await voice_runtime.release_voice_capacity(again)

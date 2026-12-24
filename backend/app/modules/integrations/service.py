@@ -25,11 +25,15 @@ def _phone_digits(value: str | None) -> str:
     return "".join(char for char in (value or "") if char.isdigit())
 
 
-def verify_meta_signature(raw: bytes, header: str | None) -> bool:
-    secret = settings.META_APP_SECRET
-    if not secret:
+def verify_meta_signature(
+    raw: bytes, header: str | None, *, secret: str | None = None
+) -> bool:
+    signing_secret = secret if secret is not None else settings.META_APP_SECRET
+    if not signing_secret:
         raise ForbiddenError("META_APP_SECRET is not configured")
-    expected = "sha256=" + hmac.new(secret.encode(), raw, hashlib.sha256).hexdigest()
+    expected = "sha256=" + hmac.new(
+        signing_secret.encode(), raw, hashlib.sha256
+    ).hexdigest()
     return bool(header and hmac.compare_digest(header, expected))
 
 

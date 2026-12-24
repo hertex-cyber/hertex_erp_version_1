@@ -1,7 +1,6 @@
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.config import settings
 from app.db.session import get_db
 from app.modules.ai_calling.agent_router import router as agents_router
 from app.modules.ai_calling.assessment_router import router as assessments_router
@@ -14,9 +13,10 @@ from app.modules.ai_calling.permissions import (
     require_ai_calling_permission,
 )
 from app.modules.ai_calling.provider_router import router as providers_router
-from app.modules.ai_calling.provider_service import voice_runtime_ready
+from app.modules.ai_calling.provider_service import voice_runtime_blockers, voice_runtime_ready
 from app.modules.ai_calling.schemas import CallingAuditEventRead, CallingStatusRead
 from app.modules.ai_calling.service import list_calling_audit_events
+from app.modules.ai_calling.voice_credential_router import router as voice_credential_router
 from app.modules.ai_calling.voice_router import router as voice_router
 from app.modules.ai_calling.webhook_router import router as webhooks_router
 from app.modules.ai_calling.workflow_router import router as workflows_router
@@ -32,6 +32,7 @@ router.include_router(providers_router)
 router.include_router(calls_router)
 router.include_router(integrations_router)
 router.include_router(webhooks_router)
+router.include_router(voice_credential_router)
 router.include_router(voice_router)
 
 
@@ -42,24 +43,13 @@ async def calling_status(
 ):
     assert user.tenant_id is not None
     integrated = await crm_integration_enabled(db, user.tenant_id)
-    blockers = []
-    if not settings.INTEGRATION_LIVE_CALLS_ENABLED:
-        blockers.append("Live calls are disabled by the deployment operator")
-    if not settings.AI_CALLING_VOICE_RUNTIME_APPROVED:
-        blockers.append("The voice runtime has not passed privacy and compliance approval")
-    if not (settings.GEMINI_API_KEY or "").strip():
-        blockers.append("The server-side Gemini Live API key is not configured")
-    if (
-        settings.ENVIRONMENT == "production"
-        and "preview" in settings.GEMINI_LIVE_MODEL.lower()
-    ):
-        blockers.append("Production requires a verified GA Gemini Live model")
+    blockers = await voice_runtime_blockers(db, user.tenant_id)
     return CallingStatusRead(
         tenant_id=user.tenant_id,
         enabled=True,
         crm_integration_enabled=integrated,
         mode="crm_integrated" if integrated else "standalone",
-        live_calling_enabled=voice_runtime_ready(),
+        live_calling_enabled=await voice_runtime_ready(db, user.tenant_id),
         live_calling_blockers=blockers,
     )
 

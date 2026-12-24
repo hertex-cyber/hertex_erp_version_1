@@ -489,7 +489,7 @@ async def create_call_for_tenant(
         )
     await _validate_outbound_consent(db, tenant_id=tenant_id, payload=payload)
     connection = await _resolve_connection(db, tenant_id, payload.provider)
-    if connection.provider != "sandbox" and not voice_runtime_ready():
+    if connection.provider != "sandbox" and not await voice_runtime_ready(db, tenant_id):
         raise ConflictError(
             "Live calling requires operator enablement, privacy approval, and server-side voice credentials",
             code="live_calling_disabled",
