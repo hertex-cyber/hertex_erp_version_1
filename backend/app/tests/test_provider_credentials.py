@@ -88,17 +88,29 @@ async def test_meta_config_is_tenant_scoped_and_scopes_oauth_and_webhooks(client
         "SETTINGS_ENCRYPTION_KEY",
         "test-encryption-key-material-0123456789abcdef",
     )
-    monkeypatch.setattr(settings, "META_APP_ID", None)
-    monkeypatch.setattr(settings, "META_APP_SECRET", None)
-    monkeypatch.setattr(settings, "META_OAUTH_REDIRECT_URI", None)
-    monkeypatch.setattr(settings, "META_OAUTH_CONFIG_ID", None)
-    monkeypatch.setattr(settings, "META_WEBHOOK_VERIFY_TOKEN", None)
+    monkeypatch.setattr(settings, "META_APP_ID", "999999999999999")
+    monkeypatch.setattr(settings, "META_APP_SECRET", "platform-env-secret")
+    monkeypatch.setattr(
+        settings, "META_OAUTH_REDIRECT_URI", "https://platform.example/meta/callback"
+    )
+    monkeypatch.setattr(settings, "META_OAUTH_CONFIG_ID", "888888888")
+    monkeypatch.setattr(settings, "META_WEBHOOK_VERIFY_TOKEN", "platform-verify-token")
     headers, tenant_id = await _register_tenant(client, "meta-tenant")
 
     initial = await client.get("/api/v1/integrations/social/meta/config", headers=headers)
     assert initial.status_code == 200, initial.text
-    assert initial.json()["configured"] is False
-    assert initial.json()["webhook_url"].endswith(f"/api/v1/integrations/meta/webhook/{tenant_id}")
+    initial_body = initial.json()
+    assert initial_body["configured"] is False
+    assert initial_body["source"] == "none"
+    assert initial_body["app_id"] == ""
+    assert initial_body["redirect_uri"] == ""
+    assert initial_body["config_id"] == ""
+    assert initial_body["app_secret_configured"] is False
+    assert initial_body["webhook_verify_token_configured"] is False
+    assert "999999999999999" not in initial.text
+    assert "platform-env-secret" not in initial.text
+    assert "platform-verify-token" not in initial.text
+    assert initial_body["webhook_url"].endswith(f"/api/v1/integrations/meta/webhook/{tenant_id}")
 
     app_secret = "tenant-meta-app-secret"
     verify_token = "tenant-verify-token"
@@ -172,3 +184,12 @@ async def test_meta_config_is_tenant_scoped_and_scopes_oauth_and_webhooks(client
     assert query["redirect_uri"] == [
         "https://erp.example.com/api/v1/integrations/social/meta/callback"
     ]
+
+    other_headers, _other_tenant = await _register_tenant(client, "meta-other")
+    other = await client.get(
+        "/api/v1/integrations/social/meta/config", headers=other_headers
+    )
+    assert other.status_code == 200, other.text
+    assert other.json()["source"] == "none"
+    assert other.json()["app_id"] == ""
+    assert "123456789012345" not in other.text

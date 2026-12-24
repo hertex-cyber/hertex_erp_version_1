@@ -32,22 +32,11 @@ META_OAUTH_FIELDS: tuple[str, ...] = (
 )
 META_SECRET_FIELDS: frozenset[str] = frozenset({"app_secret", "webhook_verify_token"})
 META_SECRET_KEY_PREFIX = "integrations.meta"
-META_ENV_FIELDS: dict[str, str] = {
-    "app_id": "META_APP_ID",
-    "app_secret": "META_APP_SECRET",
-    "redirect_uri": "META_OAUTH_REDIRECT_URI",
-    "config_id": "META_OAUTH_CONFIG_ID",
-    "webhook_verify_token": "META_WEBHOOK_VERIFY_TOKEN",
-}
 MAX_META_FIELD_LENGTH = 4096
 
 
 def secret_key(field: str) -> str:
     return f"{META_SECRET_KEY_PREFIX}.{field}"
-
-
-def _env_value(field: str) -> str:
-    return str(getattr(settings, META_ENV_FIELDS[field], "") or "").strip()
 
 
 def _clean(value: Any) -> str:
@@ -145,8 +134,8 @@ async def resolve_meta_oauth_config(
     db: AsyncSession, tenant_id: UUID | None
 ) -> MetaOAuthConfig:
     tenant = await _tenant_fields(db, tenant_id)
-    source = "tenant" if tenant else "environment"
-    values = tenant if tenant else {field: _env_value(field) for field in META_CONFIG_FIELDS}
+    source = "tenant" if tenant else "none"
+    values = tenant
     missing = tuple(field for field in META_OAUTH_FIELDS if not values.get(field))
     return MetaOAuthConfig(
         source=source,
@@ -162,9 +151,8 @@ async def resolve_meta_webhook_config(
     db: AsyncSession, tenant_id: UUID | None
 ) -> tuple[str, str, str]:
     tenant = await _tenant_fields(db, tenant_id)
-    source = "tenant" if tenant else "environment"
-    values = tenant if tenant else {field: _env_value(field) for field in META_CONFIG_FIELDS}
-    return source, values.get("app_secret", ""), values.get("webhook_verify_token", "")
+    source = "tenant" if tenant else "none"
+    return source, tenant.get("app_secret", ""), tenant.get("webhook_verify_token", "")
 
 
 async def resolve_meta_webhook_verify_token(
@@ -200,8 +188,8 @@ async def get_meta_config_view(
     db: AsyncSession, tenant_id: UUID | None
 ) -> dict[str, Any]:
     tenant = await _tenant_fields(db, tenant_id)
-    source = "tenant" if tenant else "environment"
-    values = tenant if tenant else {field: _env_value(field) for field in META_CONFIG_FIELDS}
+    source = "tenant" if tenant else "none"
+    values = tenant
     rows = {}
     if tenant_id is not None:
         rows = {

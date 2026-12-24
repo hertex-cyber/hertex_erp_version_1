@@ -1216,7 +1216,7 @@ export function SocialAccountsPage() {
       {can('crm.socialaccount.create') && (
         <SectionCard
           title="Meta app configuration"
-          description="Connect your own Meta app so OAuth, webhook verification and connected assets are scoped to this workspace."
+          description="Save this workspace's own Meta app so OAuth, webhook verification and connected assets stay isolated to this workspace."
           bodyClassName="p-5"
         >
           {metaError && <p role="alert" className="mb-3 text-sm text-rose-600">{metaError}</p>}
@@ -1231,7 +1231,7 @@ export function SocialAccountsPage() {
                   {metaConfig.webhook_ready ? 'Webhook ready' : 'Webhook incomplete'}
                 </Badge>
                 <span className="text-muted">
-                  Source: {metaConfig.source === 'tenant' ? 'Workspace app' : 'Platform env fallback'}
+                  Source: {metaConfig.source === 'tenant' ? 'Workspace app' : 'Not configured'}
                 </span>
               </div>
               <div className="mb-4 grid gap-3 rounded-xl bg-surface-2 p-3 text-xs">

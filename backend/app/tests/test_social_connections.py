@@ -3,7 +3,7 @@ import hmac
 import json
 from datetime import datetime, timedelta, timezone
 from urllib.parse import parse_qs, urlparse
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy import select
@@ -40,34 +40,133 @@ async def _create_connected_social_account(client, auth, *, channel, external_id
     return account_id
 
 
+META_TEST_APP_ID = "123456789012345"
+META_TEST_CONFIG_ID = "987654321"
+META_TEST_SECRET = "test-app-secret"
+META_TEST_VERIFY_TOKEN = "test-verify-token"
+META_TEST_REDIRECT_URI = (
+    "http://hertex.test/api/v1/integrations/social/meta/callback"
+)
+
+
+async def _register_tenant(client, label="meta"):
+    marker = uuid4().hex
+    response = await client.post(
+        "/api/v1/auth/register",
+        json={
+            "email": f"{label}-{marker}@example.com",
+            "password": "Quartz!Maple#R8v",
+            "full_name": f"{label.title()} Owner",
+            "tenant_name": f"{label.title()} Tenant {marker}",
+        },
+    )
+    assert response.status_code == 201, response.text
+    body = response.json()
+    return {"Authorization": f"Bearer {body['access_token']}"}, UUID(body["user"]["tenant_id"])
+
+
+async def _save_meta_config(
+    client,
+    headers,
+    *,
+    app_id=META_TEST_APP_ID,
+    app_secret=META_TEST_SECRET,
+    redirect_uri=META_TEST_REDIRECT_URI,
+    config_id=META_TEST_CONFIG_ID,
+    verify_token=META_TEST_VERIFY_TOKEN,
+):
+    response = await client.put(
+        "/api/v1/integrations/social/meta/config",
+        headers=headers,
+        json={
+            "app_id": app_id,
+            "app_secret": app_secret,
+            "redirect_uri": redirect_uri,
+            "config_id": config_id,
+            "webhook_verify_token": verify_token,
+        },
+    )
+    assert response.status_code == 200, response.text
+    return response
+
+
 @pytest.mark.asyncio
-async def test_meta_oauth_requires_server_configuration(client, auth, monkeypatch):
-    monkeypatch.setattr(settings, "META_APP_ID", None)
-    monkeypatch.setattr(settings, "META_APP_SECRET", None)
-    monkeypatch.setattr(settings, "META_OAUTH_REDIRECT_URI", None)
+async def test_meta_oauth_requires_server_configuration(client, monkeypatch):
+    monkeypatch.setattr(settings, "META_APP_ID", "999999999999999")
+    monkeypatch.setattr(settings, "META_APP_SECRET", "platform-env-secret")
+    monkeypatch.setattr(settings, "META_OAUTH_CONFIG_ID", "888888888")
+    monkeypatch.setattr(
+        settings, "META_OAUTH_REDIRECT_URI", "https://platform.example/meta/callback"
+    )
+    headers, _tenant_id = await _register_tenant(client)
 
     response = await client.get(
-        "/api/v1/integrations/social/meta/connect", headers=auth
+        "/api/v1/integrations/social/meta/connect", headers=headers
     )
 
     assert response.status_code == 503
-    assert "META_APP_ID" in response.json()["detail"]
+    assert "Save Meta app credentials in CRM Social accounts" in response.json()["detail"]
 
 
 @pytest.mark.asyncio
-async def test_meta_oauth_requires_encryption_key(client, auth, monkeypatch):
-    monkeypatch.setattr(settings, "META_APP_ID", "test-app-id")
-    monkeypatch.setattr(settings, "META_APP_SECRET", "test-app-secret")
-    monkeypatch.setattr(settings, "META_OAUTH_CONFIG_ID", "test-config-id")
+async def test_meta_config_does_not_expose_platform_environment_credentials(
+    client, monkeypatch
+):
+    monkeypatch.setattr(settings, "META_APP_ID", "999999999999999")
+    monkeypatch.setattr(settings, "META_APP_SECRET", "platform-env-secret")
+    monkeypatch.setattr(settings, "META_OAUTH_CONFIG_ID", "888888888")
     monkeypatch.setattr(
-        settings,
-        "META_OAUTH_REDIRECT_URI",
-        "http://hertex.test/api/v1/integrations/social/meta/callback",
+        settings, "META_OAUTH_REDIRECT_URI", "https://platform.example/meta/callback"
     )
-    monkeypatch.setattr(settings, "SETTINGS_ENCRYPTION_KEY", "weak-dev-key")
+    monkeypatch.setattr(settings, "META_WEBHOOK_VERIFY_TOKEN", "platform-verify-token")
+    headers, tenant_id = await _register_tenant(client)
 
     response = await client.get(
-        "/api/v1/integrations/social/meta/connect", headers=auth
+        "/api/v1/integrations/social/meta/config", headers=headers
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["source"] == "none"
+    assert body["configured"] is False
+    assert body["app_id"] == ""
+    assert body["redirect_uri"] == ""
+    assert body["config_id"] == ""
+    assert body["app_secret_configured"] is False
+    assert body["webhook_verify_token_configured"] is False
+    assert "999999999999999" not in response.text
+    assert "platform-env-secret" not in response.text
+    assert "platform-verify-token" not in response.text
+
+    verify = await client.get(
+        f"/api/v1/integrations/meta/webhook/{tenant_id}",
+        params={
+            "hub.mode": "subscribe",
+            "hub.verify_token": "platform-verify-token",
+            "hub.challenge": "should-not-verify",
+        },
+    )
+    assert verify.status_code == 403
+
+    raw = json.dumps({"object": "page", "entry": []}).encode()
+    signature = "sha256=" + hmac.new(
+        b"platform-env-secret", raw, hashlib.sha256
+    ).hexdigest()
+    webhook = await client.post(
+        f"/api/v1/integrations/meta/webhook/{tenant_id}",
+        content=raw,
+        headers={"x-hub-signature-256": signature},
+    )
+    assert webhook.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_meta_oauth_requires_encryption_key(client, monkeypatch):
+    monkeypatch.setattr(settings, "SETTINGS_ENCRYPTION_KEY", "weak-dev-key")
+    headers, _tenant_id = await _register_tenant(client)
+    await _save_meta_config(client, headers)
+
+    response = await client.get(
+        "/api/v1/integrations/social/meta/connect", headers=headers
     )
 
     assert response.status_code == 503
@@ -75,47 +174,42 @@ async def test_meta_oauth_requires_encryption_key(client, auth, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_meta_oauth_requires_business_login_configuration(client, auth, monkeypatch):
-    monkeypatch.setattr(settings, "META_APP_ID", "test-app-id")
-    monkeypatch.setattr(settings, "META_APP_SECRET", "test-app-secret")
-    monkeypatch.setattr(
-        settings,
-        "META_OAUTH_REDIRECT_URI",
-        "http://hertex.test/api/v1/integrations/social/meta/callback",
-    )
-    monkeypatch.setattr(settings, "META_OAUTH_CONFIG_ID", None)
+async def test_meta_workspace_config_requires_business_login_config_id(
+    client, monkeypatch
+):
     monkeypatch.setattr(
         settings,
         "SETTINGS_ENCRYPTION_KEY",
         "test-encryption-key-material-0123456789abcdef",
     )
+    headers, _tenant_id = await _register_tenant(client)
 
-    response = await client.get(
-        "/api/v1/integrations/social/meta/connect", headers=auth
+    response = await client.put(
+        "/api/v1/integrations/social/meta/config",
+        headers=headers,
+        json={
+            "app_id": META_TEST_APP_ID,
+            "app_secret": META_TEST_SECRET,
+            "redirect_uri": META_TEST_REDIRECT_URI,
+            "webhook_verify_token": META_TEST_VERIFY_TOKEN,
+        },
     )
 
-    assert response.status_code == 503
-    assert "META_OAUTH_CONFIG_ID" in response.json()["detail"]
+    assert response.status_code == 422
+    assert "Meta config_id is required" in response.json()["detail"]
 
 
 @pytest.mark.asyncio
 async def test_meta_oauth_connects_assets_and_syncs_signed_inbox_messages(
-    client, auth, monkeypatch
+    client, monkeypatch
 ):
-    monkeypatch.setattr(settings, "META_APP_ID", "test-app-id")
-    monkeypatch.setattr(settings, "META_APP_SECRET", "test-app-secret")
-    monkeypatch.setattr(settings, "META_OAUTH_CONFIG_ID", "test-config-id")
     monkeypatch.setattr(
         settings,
         "SETTINGS_ENCRYPTION_KEY",
         "test-encryption-key-material-0123456789abcdef",
     )
-    monkeypatch.setattr(
-        settings,
-        "META_OAUTH_REDIRECT_URI",
-        "http://hertex.test/api/v1/integrations/social/meta/callback",
-    )
-    monkeypatch.setattr(settings, "META_WEBHOOK_VERIFY_TOKEN", "test-verify-token")
+    auth, _tenant_id = await _register_tenant(client)
+    await _save_meta_config(client, auth)
 
     start = await client.get(
         "/api/v1/integrations/social/meta/connect", headers=auth
@@ -124,8 +218,9 @@ async def test_meta_oauth_connects_assets_and_syncs_signed_inbox_messages(
     authorization_url = start.json()["authorization_url"]
     query = parse_qs(urlparse(authorization_url).query)
     state = query["state"][0]
-    assert query["client_id"] == ["test-app-id"]
-    assert query["config_id"] == ["test-config-id"]
+    assert query["client_id"] == [META_TEST_APP_ID]
+    assert query["config_id"] == [META_TEST_CONFIG_ID]
+    assert query["redirect_uri"] == [META_TEST_REDIRECT_URI]
     assert query["response_type"] == ["code"]
     assert query["override_default_response_type"] == ["true"]
     assert "scope" not in query

@@ -82,7 +82,7 @@ class MetaAppConfigRead(ORMModel):
     configured: bool
     oauth_ready: bool
     webhook_ready: bool
-    source: Literal["tenant", "environment"]
+    source: Literal["tenant", "none"]
     app_id: str = ""
     app_secret_configured: bool = False
     app_secret_mask: str = ""
@@ -101,4 +101,4 @@ class MetaAppConfigRead(ORMModel):
 class MetaAppConfigValidationRead(ORMModel):
     status: Literal["valid"] = "valid"
     app_id: str
-    source: Literal["tenant", "environment"]
+    source: Literal["tenant", "none"]

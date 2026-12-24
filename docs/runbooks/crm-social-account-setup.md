@@ -8,14 +8,13 @@ Set these variables in the backend's secret environment:
 
 | Variable | Purpose |
 | --- | --- |
-| `META_APP_ID` | Meta developer app ID |
-| `META_APP_SECRET` | Meta developer app secret |
-| `META_OAUTH_REDIRECT_URI` | Exact public backend callback URL, ending in `/api/v1/integrations/social/meta/callback` |
-| `META_OAUTH_CONFIG_ID` | Configuration ID created under Facebook Login for Business; the configuration contains the permissions/assets requested by the CRM |
 | `META_GRAPH_API_VERSION` | Supported Graph API version, for example `v23.0` |
-| `META_WEBHOOK_VERIFY_TOKEN` | Random verification string used when Meta validates the webhook |
-| `SETTINGS_ENCRYPTION_KEY` | Unique random key of at least 32 characters used to encrypt connected provider tokens |
+| `META_APP_SECRET` | Legacy global webhook signing secret only; workspace Meta OAuth never falls back to it |
+| `META_WEBHOOK_VERIFY_TOKEN` | Legacy global webhook verification token only; workspace webhook verification never falls back to it |
+| `SETTINGS_ENCRYPTION_KEY` | Unique random key of at least 32 characters used to encrypt connected provider tokens and workspace Meta credentials |
 | `FRONTEND_BASE_URL` | CRM web app origin; OAuth returns to `/crm/social/accounts` |
+
+Meta app credentials are **workspace-scoped**. Save the app ID, app secret, OAuth redirect URI, Facebook Login configuration ID and webhook verify token under **CRM → Social accounts → Meta app configuration**. Do not place a shared or demo Meta app in the backend environment: tenants without their own saved configuration must configure one before OAuth or tenant webhooks work.
 
 Use the same exact callback URL in the Meta app's Facebook Login / OAuth redirect allowlist. Production callback and webhook URLs must be publicly reachable over HTTPS. Do not expose the app secret or encryption key in the browser.
 Generate the encryption key with a cryptographically secure random generator (for example, `openssl rand -hex 32`) and store it in the backend secret manager. The OAuth endpoint refuses to start when this key is missing or shorter than 32 characters.
@@ -23,9 +22,9 @@ Generate the encryption key with a cryptographically secure random generator (fo
 ## Meta app configuration
 
 1. Enable the Meta products required by your organization: Facebook Login for Business, Webhooks, Instagram, and WhatsApp as applicable.
-2. Under **Facebook Login for Business → Configurations**, create a **User access token** configuration. Select the assets and permissions the CRM needs. For the social-post feed and publishing features, include Page read/publish/engagement access (`pages_read_engagement`, `pages_read_user_content`, `pages_manage_posts`, and `pages_manage_engagement`) and Instagram basic access/content publishing (`instagram_basic` and `instagram_content_publish`). For the unified inbox, include Page messaging permissions (`pages_messaging` and `pages_manage_metadata`) and Instagram messaging access (`instagram_manage_messages`). Add lead and WhatsApp permissions only for the other CRM features being used. Copy its Configuration ID into `META_OAUTH_CONFIG_ID`.
-3. Use the same callback URL from `META_OAUTH_REDIRECT_URI` in the configuration. Meta allows localhost callbacks in Development mode; production must use a public HTTPS callback.
-4. Configure the Webhooks callback as `https://<backend-host>/api/v1/integrations/meta/webhook` and enter the same value as `META_WEBHOOK_VERIFY_TOKEN`.
+2. Under **Facebook Login for Business → Configurations**, create a **User access token** configuration. Select the assets and permissions the CRM needs. For the social-post feed and publishing features, include Page read/publish/engagement access (`pages_read_engagement`, `pages_read_user_content`, `pages_manage_posts`, and `pages_manage_engagement`) and Instagram basic access/content publishing (`instagram_basic` and `instagram_content_publish`). For the unified inbox, include Page messaging permissions (`pages_messaging` and `pages_manage_metadata`) and Instagram messaging access (`instagram_manage_messages`). Add lead and WhatsApp permissions only for the other CRM features being used. Copy its Configuration ID into the workspace Meta app configuration.
+3. Use the same workspace OAuth redirect URI in the configuration. Meta allows localhost callbacks in Development mode; production must use a public HTTPS callback.
+4. Configure the Webhooks callback using the tenant-specific URL shown in **Meta app configuration**, for example `https://<backend-host>/api/v1/integrations/meta/webhook/<tenant-id>`, and enter the workspace webhook verify token.
 5. Subscribe the app to the Page `leadgen` and `messages` fields; enable Instagram messaging fields and WhatsApp `messages` for the assets being connected.
 6. Confirm the Facebook Page, linked Instagram professional account, and WhatsApp Business assets are available to the Meta user completing consent.
 

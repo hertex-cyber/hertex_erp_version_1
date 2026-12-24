@@ -50,10 +50,8 @@ async def _configured(db: AsyncSession, tenant_id: UUID | None) -> tuple[str, st
         raise HTTPException(
             status_code=503,
             detail=(
-                "Meta OAuth is not configured. Configure Meta app credentials in "
-                "CRM Social accounts, or set META_APP_ID, META_APP_SECRET, "
-                "META_OAUTH_REDIRECT_URI and META_OAUTH_CONFIG_ID in the backend "
-                "environment."
+                "Meta OAuth is not configured for this workspace. Save Meta app "
+                "credentials in CRM Social accounts first."
             ),
         )
     if len(settings.SETTINGS_ENCRYPTION_KEY.strip()) < 32:
