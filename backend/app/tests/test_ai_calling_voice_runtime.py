@@ -42,6 +42,30 @@ def test_voice_runtime_requires_both_operator_gates_and_gemini_key(monkeypatch):
     assert voice_runtime.voice_runtime_ready() is True
 
 
+def test_setup_message_includes_system_prompt_and_valid_voice(monkeypatch):
+    monkeypatch.setattr(settings, "GEMINI_LIVE_MODEL", "gemini-live-1")
+    setup = json.loads(
+        voice_runtime._setup_message(
+            {
+                "identity_disclosure": "This is an automated AI assistant.",
+                "system_instructions": "Qualify the lead and never invent prices.",
+                "calling_objective": "Book a demo.",
+                "voice": "Kore",
+            }
+        )
+    )["setup"]
+    assert setup["model"] == "models/gemini-live-1"
+    prompt = setup["systemInstruction"]["parts"][0]["text"]
+    assert "Qualify the lead and never invent prices." in prompt
+    assert "This is an automated AI assistant." in prompt
+    assert setup["speechConfig"]["voiceConfig"]["prebuiltVoiceConfig"]["voiceName"] == "Kore"
+
+    unsafe = json.loads(
+        voice_runtime._setup_message({"identity_disclosure": "AI", "voice": "bad voice!"})
+    )["setup"]
+    assert "speechConfig" not in unsafe
+
+
 class _FakeWebSocket:
     def __init__(self, messages):
         self.messages = iter(messages)

@@ -1,6 +1,6 @@
 import asyncio
 import logging
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -48,8 +48,21 @@ async def lifespan(_: FastAPI):
     import app.core.subscribers  # noqa: F401
 
     await bootstrap_database()
-    yield
-    await engine.dispose()
+    worker_task: asyncio.Task[None] | None = None
+    if settings.AI_CALLING_WORKER_IN_APP:
+        from app.modules.ai_calling.worker_runtime import run_worker_loop
+
+        worker_task = asyncio.create_task(
+            run_worker_loop(settings.AI_CALLING_WORKER_POLL_SECONDS)
+        )
+    try:
+        yield
+    finally:
+        if worker_task is not None:
+            worker_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await worker_task
+        await engine.dispose()
 
 
 def create_app() -> FastAPI:

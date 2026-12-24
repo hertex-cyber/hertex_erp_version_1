@@ -57,6 +57,8 @@ export default function AiCallingOverview() {
     businessName: '',
     disclosure: '',
     objective: '',
+    systemPrompt: '',
+    voice: 'default',
   })
   const [workflowForm, setWorkflowForm] = useState({
     name: '',
@@ -152,11 +154,19 @@ export default function AiCallingOverview() {
           business_name: agentForm.businessName,
           identity_disclosure: agentForm.disclosure,
           calling_objective: agentForm.objective,
-          system_instructions: agentForm.objective,
+          system_instructions: agentForm.systemPrompt || agentForm.objective,
+          voice: agentForm.voice,
           compliance: { consent_required: true },
         },
       })
-      setAgentForm({ name: '', businessName: '', disclosure: '', objective: '' })
+      setAgentForm({
+        name: '',
+        businessName: '',
+        disclosure: '',
+        objective: '',
+        systemPrompt: '',
+        voice: 'default',
+      })
       await refresh()
     } catch (error) {
       setErrors((current) => ({ ...current, agents: apiErrorMessage(error) }))
@@ -529,7 +539,34 @@ export default function AiCallingOverview() {
                 onChange={(event) => setAgentForm((current) => ({ ...current, objective: event.target.value }))}
               />
             </label>
-            <button type="submit" className="btn-primary sm:col-span-2" disabled={saving}>
+            <label className="text-xs font-semibold text-ink-soft sm:col-span-2">
+              System prompt (Gemini instructions)
+              <textarea
+                className="input mt-1 min-h-28"
+                placeholder="Instructions for how the voice agent should speak, qualify, and handle objections."
+                value={agentForm.systemPrompt}
+                onChange={(event) => setAgentForm((current) => ({ ...current, systemPrompt: event.target.value }))}
+              />
+            </label>
+            <label className="text-xs font-semibold text-ink-soft">
+              Gemini voice
+              <select
+                className="input mt-1"
+                value={agentForm.voice}
+                onChange={(event) => setAgentForm((current) => ({ ...current, voice: event.target.value }))}
+              >
+                <option value="default">Model default</option>
+                <option value="Kore">Kore</option>
+                <option value="Puck">Puck</option>
+                <option value="Charon">Charon</option>
+                <option value="Fenrir">Fenrir</option>
+                <option value="Aoede">Aoede</option>
+                <option value="Leda">Leda</option>
+                <option value="Orus">Orus</option>
+                <option value="Zephyr">Zephyr</option>
+              </select>
+            </label>
+            <button type="submit" className="btn-primary self-end" disabled={saving}>
               Save agent draft
             </button>
           </form>

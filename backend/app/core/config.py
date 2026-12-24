@@ -54,9 +54,11 @@ class Settings(BaseSettings):
     AI_CALLING_WORKER_LEASE_SECONDS: int = 120
     AI_CALLING_VOICE_RUNTIME_APPROVED: bool = False
     GEMINI_API_KEY: str | None = None
-    GEMINI_LIVE_MODEL: str = "gemini-2.5-flash-native-audio-preview-12-2025"
+    GEMINI_LIVE_MODEL: str = "gemini-live-1"
     AI_CALLING_VOICE_MAX_SESSIONS: int = 20
     AI_CALLING_VOICE_MAX_FRAME_BYTES: int = 4096
+    AI_CALLING_WORKER_IN_APP: bool = False
+    AI_CALLING_WORKER_POLL_SECONDS: float = 2.0
 
     AUTO_CREATE_TABLES: bool = False
     AUTO_SEED: bool = False

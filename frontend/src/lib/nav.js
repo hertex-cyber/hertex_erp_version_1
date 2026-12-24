@@ -146,6 +146,12 @@ const RAW_NAV_GROUPS = [
     ],
   },
   {
+    label: 'AI Calling',
+    items: [
+      { label: 'AI Calling overview', to: '/ai-calling', icon: Sparkles, permission: 'ai_calling.setting.read' },
+    ],
+  },
+  {
     label: 'Relationships',
     items: [
       { label: 'Companies', to: '/crm/companies', icon: Building2, permission: 'crm.company.read' },
@@ -178,12 +184,6 @@ const RAW_NAV_GROUPS = [
       { label: 'Customer journeys', to: '/crm/journeys', icon: Workflow, permission: 'crm.journey.read' },
       { label: 'Journey enrollments', to: '/crm/journey-enrollments', icon: Workflow, permission: 'crm.journeyenrollment.read' },
       { label: 'Email events', to: '/crm/email-events', icon: Send, permission: 'crm.email.read' },
-    ],
-  },
-  {
-    label: 'AI Calling',
-    items: [
-      { label: 'Overview', to: '/ai-calling', icon: Sparkles, permission: 'ai_calling.setting.read' },
     ],
   },
   {

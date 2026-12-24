@@ -658,19 +658,27 @@ def _agent_prompt(config: dict[str, Any]) -> str:
     return prompt[:30_000]
 
 
+def _speech_config(config: dict[str, Any]) -> dict[str, Any] | None:
+    voice = str(config.get("voice") or "").strip()
+    if not voice or voice.lower() == "default":
+        return None
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,40}", voice):
+        return None
+    return {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": voice}}}
+
+
 def _setup_message(config: dict[str, Any]) -> str:
-    return json.dumps(
-        {
-            "setup": {
-                "model": f"models/{settings.GEMINI_LIVE_MODEL.strip()}",
-                "generationConfig": {"responseModalities": ["AUDIO"]},
-                "systemInstruction": {"parts": [{"text": _agent_prompt(config)}]},
-                "inputAudioTranscription": {},
-                "outputAudioTranscription": {},
-            }
-        },
-        separators=(",", ":"),
-    )
+    setup: dict[str, Any] = {
+        "model": f"models/{settings.GEMINI_LIVE_MODEL.strip()}",
+        "generationConfig": {"responseModalities": ["AUDIO"]},
+        "systemInstruction": {"parts": [{"text": _agent_prompt(config)}]},
+        "inputAudioTranscription": {},
+        "outputAudioTranscription": {},
+    }
+    speech_config = _speech_config(config)
+    if speech_config:
+        setup["speechConfig"] = speech_config
+    return json.dumps({"setup": setup}, separators=(",", ":"))
 
 
 async def _persist_transcript(
