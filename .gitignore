@@ -35,3 +35,6 @@ celerybeat-schedule*
 .DS_Store
 .idea/
 .vscode/
+
+# Local tooling captures
+.freepi/
