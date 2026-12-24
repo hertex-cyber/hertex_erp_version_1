@@ -16,6 +16,7 @@ from app.modules.ai_calling.provider_router import router as providers_router
 from app.modules.ai_calling.provider_service import voice_runtime_blockers, voice_runtime_ready
 from app.modules.ai_calling.schemas import CallingAuditEventRead, CallingStatusRead
 from app.modules.ai_calling.service import list_calling_audit_events
+from app.modules.ai_calling.usage_router import router as usage_router
 from app.modules.ai_calling.voice_credential_router import router as voice_credential_router
 from app.modules.ai_calling.voice_router import router as voice_router
 from app.modules.ai_calling.webhook_router import router as webhooks_router
@@ -31,6 +32,7 @@ router.include_router(assessments_router)
 router.include_router(providers_router)
 router.include_router(calls_router)
 router.include_router(integrations_router)
+router.include_router(usage_router)
 router.include_router(webhooks_router)
 router.include_router(voice_credential_router)
 router.include_router(voice_router)

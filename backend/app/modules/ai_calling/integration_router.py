@@ -1,7 +1,7 @@
 from typing import Optional
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query, Response
+from fastapi import APIRouter, Depends, Query, Request, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.correlation import get_correlation_id
@@ -17,6 +17,8 @@ from app.modules.ai_calling.automation_schemas import (
 )
 from app.modules.ai_calling.event_schemas import (
     CrmIntegrationHealthRead,
+    CrmIntegrationSettingsRead,
+    CrmIntegrationSettingsUpdate,
     CrmLeadEventIngestRead,
     CrmLeadEventIngestRequest,
     DeadLetterReplayRead,
@@ -35,6 +37,25 @@ async def crm_integration_health_endpoint(
 ):
     assert user.tenant_id is not None
     return await service.get_crm_integration_health(db, tenant_id=user.tenant_id)
+
+
+@router.get("/integrations/crm", response_model=CrmIntegrationSettingsRead)
+async def get_crm_integration_endpoint(
+    user: User = Depends(require_ai_calling_permission("ai_calling.integration.read")),
+    db: AsyncSession = Depends(get_db),
+):
+    assert user.tenant_id is not None
+    return await service.get_crm_integration_settings(db, tenant_id=user.tenant_id)
+
+
+@router.put("/integrations/crm", response_model=CrmIntegrationSettingsRead)
+async def update_crm_integration_endpoint(
+    payload: CrmIntegrationSettingsUpdate,
+    request: Request,
+    user: User = Depends(require_ai_calling_permission("ai_calling.integration.manage")),
+    db: AsyncSession = Depends(get_db),
+):
+    return await service.update_crm_integration_settings(db, user, payload, request=request)
 
 
 @router.post(
