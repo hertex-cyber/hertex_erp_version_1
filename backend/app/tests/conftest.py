@@ -15,6 +15,9 @@ os.environ["AUTO_SEED"] = "true"
 os.environ["SEED_DEMO_DATA"] = "true"
 os.environ["ENVIRONMENT"] = "test"
 os.environ["AUTH_RATE_LIMIT_PER_MINUTE"] = "1000"
+os.environ["INTEGRATION_LIVE_CALLS_ENABLED"] = "false"
+os.environ["WHATSAPP_SIMULATED"] = "false"
+os.environ["READINESS_REQUIRE_REDIS"] = "false"
 
 import app.core.subscribers  # noqa: E402, F401
 from app.db.registry import Base  # noqa: E402

@@ -7,9 +7,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.core.crud import build_crud_router
+from app.core.exceptions import ConflictError
 from app.modules.crm.assignment_router import router as assignment_router
 from app.modules.crm.attribution_router import router as attribution_router
 from app.modules.crm.customer_lifecycle_router import router as customer_lifecycle_router
+from app.modules.crm.duplicates import find_matching_contact, find_matching_lead
 from app.modules.crm.forecasting_router import router as forecasting_router
 from app.modules.crm.incentives import _rule_create_guard, _rule_update_guard
 from app.modules.crm.incentives_router import router as incentives_router
@@ -197,6 +199,29 @@ async def _after_lead_update(
     await db.commit()
 
 
+async def _contact_create_guard(
+    db: AsyncSession, user: User, data: dict[str, Any]
+) -> None:
+    tenant_id = require_tenant(user)
+    email = data.get("email")
+    phone = data.get("phone")
+    if not email and not phone:
+        return
+    contact, matched_by = await find_matching_contact(
+        db, tenant_id, email=email, phone=phone
+    )
+    if contact is not None:
+        label = f"{contact.first_name} {contact.last_name or ''}".strip()
+        raise ConflictError(
+            f"Duplicate contact: matches existing contact {label} ({contact.id}) by {matched_by}"
+        )
+    lead, matched_by = await find_matching_lead(db, tenant_id, email=email, phone=phone)
+    if lead is not None:
+        raise ConflictError(
+            f"Duplicate contact: matches existing lead {lead.name} ({lead.id}) by {matched_by}"
+        )
+
+
 async def _after_contact_create(
     db: AsyncSession, user: User, obj: Contact, data: dict[str, Any], request: Request
 ) -> None:
@@ -321,6 +346,7 @@ _include(
     search_fields=("first_name", "last_name", "email", "phone"),
     filter_fields=("company_id", "owner_id"),
     load_options=(selectinload(Contact.company),),
+    create_guard=_contact_create_guard,
     after_create=_after_contact_create,
     after_update=_after_contact_update,
 )

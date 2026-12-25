@@ -16,6 +16,7 @@ from app.core.crud import tenant_scoped
 from app.core.crypto import SecretDecryptionError, decrypt
 from app.core.events import publish
 from app.core.exceptions import ConflictError, ForbiddenError, NotFoundError, ValidationError
+from app.modules.crm.duplicates import find_matching_company, find_matching_contact
 from app.modules.crm.models import (
     Activity,
     Call,
@@ -582,54 +583,83 @@ async def convert_lead(
             select(Stage).where(Stage.tenant_id == require_tenant(user), Stage.code == request.stage)
         )
 
+    tenant_id = require_tenant(user)
     company_id = None
     if lead.company_name:
-        company = Company(
-            tenant_id=require_tenant(user),
-            created_by_id=user.id,
-            name=lead.company_name,
-            source=lead.source,
-            email=lead.email,
-            phone=lead.phone,
-            owner_id=lead.owner_id,
-        )
-        db.add(company)
-        await db.flush()
+        company = await find_matching_company(db, tenant_id, lead.company_name)
+        if company is None:
+            company = Company(
+                tenant_id=tenant_id,
+                created_by_id=user.id,
+                name=lead.company_name,
+                source=lead.source,
+                email=lead.email,
+                phone=lead.phone,
+                owner_id=lead.owner_id,
+            )
+            db.add(company)
+            await db.flush()
+        else:
+            if lead.email and not company.email:
+                company.email = lead.email
+            if lead.phone and not company.phone:
+                company.phone = lead.phone
+            if lead.owner_id and not company.owner_id:
+                company.owner_id = lead.owner_id
         company_id = company.id
 
     contact_id = None
     if request.create_contact and (lead.name or lead.email or lead.phone):
-        first, _, last = (lead.name or "").partition(" ")
-        contact = Contact(
-            tenant_id=require_tenant(user),
-            created_by_id=user.id,
-            company_id=company_id,
-            first_name=first or "Lead",
-            last_name=last,
-            email=lead.email,
-            phone=lead.phone,
-            whatsapp_opt_in=lead.whatsapp_opt_in,
-            owner_id=lead.owner_id,
-            dedupe_key=dedupe_key(lead.email, lead.phone),
+        contact, _matched_by = await find_matching_contact(
+            db, tenant_id, email=lead.email, phone=lead.phone
         )
-        db.add(contact)
-        await db.flush()
-        contact_id = contact.id
-        if lead.whatsapp_opt_in:
-            await capture_consent(
-                db,
-                require_tenant(user),
-                subject_type="contact",
-                subject_id=contact_id,
-                channel="whatsapp",
-                status="opted_in",
-                source="lead.conversion",
-                actor_id=user.id,
+        if contact is not None:
+            contact_id = contact.id
+            if contact.company_id is None and company_id is not None:
+                contact.company_id = company_id
+            if lead.whatsapp_opt_in and not contact.whatsapp_opt_in:
+                await capture_consent(
+                    db,
+                    tenant_id,
+                    subject_type="contact",
+                    subject_id=contact_id,
+                    channel="whatsapp",
+                    status="opted_in",
+                    source="lead.conversion",
+                    actor_id=user.id,
+                )
+            await db.flush()
+        else:
+            first, _, last = (lead.name or "").partition(" ")
+            contact = Contact(
+                tenant_id=tenant_id,
+                created_by_id=user.id,
+                company_id=company_id,
+                first_name=first or "Lead",
+                last_name=last,
+                email=lead.email,
+                phone=lead.phone,
+                whatsapp_opt_in=lead.whatsapp_opt_in,
+                owner_id=lead.owner_id,
+                dedupe_key=dedupe_key(lead.email, lead.phone),
             )
+            db.add(contact)
+            await db.flush()
+            contact_id = contact.id
+            if lead.whatsapp_opt_in:
+                await capture_consent(
+                    db,
+                    tenant_id,
+                    subject_type="contact",
+                    subject_id=contact_id,
+                    channel="whatsapp",
+                    status="opted_in",
+                    source="lead.conversion",
+                    actor_id=user.id,
+                )
 
     from app.modules.sales.service import find_or_create_customer
 
-    tenant_id = require_tenant(user)
     customer_name = (lead.company_name or lead.name or "CRM customer").strip()
     customer, _ = await find_or_create_customer(
         db,
@@ -643,11 +673,11 @@ async def convert_lead(
     customer_id = customer.id
     if company_id is not None:
         company = await db.get(Company, company_id)
-        if company is not None:
+        if company is not None and company.linked_customer_id is None:
             company.linked_customer_id = customer.id
     if contact_id is not None:
         contact = await db.get(Contact, contact_id)
-        if contact is not None:
+        if contact is not None and contact.linked_customer_id is None:
             contact.linked_customer_id = customer.id
 
     deal = Deal(

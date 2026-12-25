@@ -394,7 +394,7 @@ async def _validate_campaign_execution(
             raise ValidationError("Campaign workflow must use a published version")
         campaign.workflow_version_number = workflow_version_number
     connection = await _resolve_connection(db, tenant_id, campaign.provider)
-    if connection.provider != "sandbox" and not voice_runtime_ready():
+    if connection.provider != "sandbox" and not await voice_runtime_ready(db, tenant_id):
         raise ConflictError(
             "Live calling is held until the deployment enables it and the voice runtime is approved",
             code="live_calling_disabled",

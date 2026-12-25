@@ -9,14 +9,57 @@ import { Spinner } from '../components/ui'
 
 const showDemoLogin = import.meta.env.DEV || import.meta.env.VITE_SHOW_DEMO_LOGIN === 'true'
 
+function prefersReducedMotion() {
+  return typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+}
+
+/** Eases a number up from 0 to `target` once, on mount. */
+function useCountUp(target, duration = 1200) {
+  const [value, setValue] = useState(() => (prefersReducedMotion() ? target : 0))
+
+  useEffect(() => {
+    if (prefersReducedMotion()) {
+      setValue(target)
+      return undefined
+    }
+    let frame = 0
+    const start = performance.now()
+    const tick = (now) => {
+      const progress = Math.min(1, (now - start) / duration)
+      const eased = 1 - (1 - progress) ** 3
+      setValue(Math.round(target * eased))
+      if (progress < 1) frame = requestAnimationFrame(tick)
+    }
+    frame = requestAnimationFrame(tick)
+    return () => cancelAnimationFrame(frame)
+  }, [target, duration])
+
+  return value
+}
+
+function StatCard({ value, label }) {
+  const shown = useCountUp(value)
+  return (
+    <div className="group rounded-2xl border border-white/10 bg-white/[0.05] p-4 backdrop-blur transition duration-300 hover:-translate-y-0.5 hover:border-gold/30 hover:bg-white/[0.08]">
+      <p className="display text-2xl font-semibold text-white">{shown}</p>
+      <p className="mt-1 text-[10px] font-bold uppercase tracking-[0.16em] text-white/35 transition group-hover:text-gold/80">{label}</p>
+    </div>
+  )
+}
+
 function AuthArtwork() {
   return (
     <div className="forest-grid relative hidden min-h-screen flex-col justify-between overflow-hidden p-10 lg:flex xl:p-14">
-      <div className="absolute -right-24 -top-24 h-80 w-80 rounded-full border border-white/10" />
-      <div className="absolute -right-10 top-10 h-56 w-56 rounded-full border border-gold/20" />
-      <div className="absolute bottom-[-160px] left-[-80px] h-[420px] w-[420px] rounded-full bg-gold/10 blur-3xl" />
+      <div aria-hidden className="pointer-events-none absolute inset-0 overflow-hidden">
+        <div className="anim-drift absolute -right-24 -top-24 h-80 w-80 rounded-full border border-white/10" />
+        <div className="anim-spin-slow absolute -right-10 top-10 h-56 w-56 rounded-full border border-gold/20 border-t-gold/60" />
+        <div className="anim-pulse-ring absolute right-6 top-16 h-56 w-56 rounded-full border border-gold/25" />
+        <div className="anim-drift-slow absolute bottom-[-160px] left-[-80px] h-[420px] w-[420px] rounded-full bg-gold/10 blur-3xl" />
+        <div className="anim-float absolute right-32 top-72 h-32 w-32 rounded-full bg-gold/20 blur-2xl" />
+        <div className="anim-glow absolute left-1/2 top-1/3 h-72 w-72 -translate-x-1/2 rounded-full bg-gold/[0.07] blur-3xl" />
+      </div>
 
-      <Link to="/" className="relative flex items-center gap-3">
+      <Link to="/" className="anim-rise relative flex items-center gap-3">
         <BrandLogo className="h-12 drop-shadow-[0_8px_24px_rgba(255,105,0,0.35)]" />
         <span>
           <span className="display block text-xl font-semibold leading-none text-white">Hertex</span>
@@ -24,13 +67,13 @@ function AuthArtwork() {
         </span>
       </Link>
 
-      <div className="relative max-w-lg">
+      <div className="auth-stagger relative max-w-lg">
         <p className="mb-5 inline-flex items-center gap-2 rounded-full border border-white/15 bg-white/[0.06] px-3 py-1.5 text-[10px] font-bold uppercase tracking-[0.18em] text-gold">
-          <Sparkles size={12} /> One calm operating system
+          <Sparkles size={12} className="anim-glow" /> One calm operating system
         </p>
         <h1 className="display text-5xl font-medium leading-[1.05] text-white xl:text-6xl">
           Run the whole house
-          <span className="block text-gold">from one quiet place.</span>
+          <span className="text-sheen block">from one quiet place.</span>
         </h1>
         <p className="mt-6 max-w-md text-sm leading-relaxed text-white/55">
           Sales, stock, money, people and relationships — woven into a single workspace that keeps the day legible.
@@ -38,19 +81,16 @@ function AuthArtwork() {
 
         <div className="mt-10 grid grid-cols-3 gap-3">
           {[
-            ['12', 'Modules'],
-            ['54', 'Data models'],
-            ['236', 'API routes'],
+            [12, 'Modules'],
+            [54, 'Data models'],
+            [236, 'API routes'],
           ].map(([value, label]) => (
-            <div key={label} className="rounded-2xl border border-white/10 bg-white/[0.05] p-4 backdrop-blur">
-              <p className="display text-2xl font-semibold text-white">{value}</p>
-              <p className="mt-1 text-[10px] font-bold uppercase tracking-[0.16em] text-white/35">{label}</p>
-            </div>
+            <StatCard key={label} value={value} label={label} />
           ))}
         </div>
       </div>
 
-      <div className="relative flex items-center gap-3 text-[11px] text-white/40">
+      <div className="anim-rise relative flex items-center gap-3 text-[11px] text-white/40" style={{ animationDelay: '0.5s' }}>
         <CheckCircle2 size={14} className="text-gold" />
         Role-based access, audit trails and tenant isolation built in.
       </div>
@@ -62,16 +102,20 @@ function AuthLayout({ children, footer }) {
   return (
     <div className="grid min-h-screen bg-canvas lg:grid-cols-[1.05fr_0.95fr]">
       <AuthArtwork />
-      <div className="flex min-h-screen flex-col">
-        <div className="flex items-center justify-between p-6 lg:justify-end">
+      <div className="relative flex min-h-screen flex-col overflow-hidden">
+        <div aria-hidden className="pointer-events-none absolute inset-0 overflow-hidden">
+          <div className="anim-drift-slow absolute -right-24 top-1/4 h-72 w-72 rounded-full bg-primary/[0.07] blur-3xl" />
+          <div className="anim-float absolute -left-16 bottom-10 h-56 w-56 rounded-full bg-primary/[0.05] blur-3xl" />
+        </div>
+        <div className="relative flex items-center justify-between p-6 lg:justify-end">
           <Link to="/" className="flex items-center gap-2 lg:hidden">
             <BrandLogo compact className="h-9 w-9" />
             <span className="display text-lg font-semibold text-ink">Hertex</span>
           </Link>
           <p className="text-xs text-muted">{footer}</p>
         </div>
-        <div className="flex flex-1 items-center justify-center px-6 pb-16 pt-4">
-          <div className="w-full max-w-[420px] animate-in">{children}</div>
+        <div className="relative flex flex-1 items-center justify-center px-6 pb-16 pt-4">
+          <div className="auth-stagger w-full max-w-[420px] animate-in">{children}</div>
         </div>
       </div>
     </div>

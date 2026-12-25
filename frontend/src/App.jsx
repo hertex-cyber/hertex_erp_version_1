@@ -15,7 +15,24 @@ const Reports = lazy(() => import('./pages/Reports'))
 const Pos = lazy(() => import('./pages/Pos'))
 const Support = lazy(() => import('./pages/Support'))
 const Assistant = lazy(() => import('./pages/Assistant'))
-const AiCallingOverview = lazy(() => import('./pages/AiCalling'))
+const AiCallingLayout = lazy(() => import('./pages/ai-calling/shared').then((module) => ({ default: module.AiCallingLayout })))
+const AiCallingOverview = lazy(() => import('./pages/ai-calling/OverviewPage'))
+const AiCallingAgentsPage = lazy(() => import('./pages/ai-calling/AgentsPage'))
+const AiCallingAgentEditorPage = lazy(() => import('./pages/ai-calling/AgentEditorPage'))
+const AiCallingWorkflowsPage = lazy(() => import('./pages/ai-calling/WorkflowsPage'))
+const AiCallingWorkflowEditorPage = lazy(() => import('./pages/ai-calling/WorkflowEditorPage'))
+const AiCallingTestCallsPage = lazy(() => import('./pages/ai-calling/TestCallsPage'))
+const AiCallingCampaignsPage = lazy(() => import('./pages/ai-calling/CampaignsPage'))
+const AiCallingCampaignDetailPage = lazy(() => import('./pages/ai-calling/CampaignDetailPage'))
+const AiCallingContactsPage = lazy(() => import('./pages/ai-calling/ContactsPage'))
+const AiCallingCallsPage = lazy(() => import('./pages/ai-calling/CallsPage'))
+const AiCallingCallDetailPage = lazy(() => import('./pages/ai-calling/CallDetailPage'))
+const AiCallingAssessmentsPage = lazy(() => import('./pages/ai-calling/AssessmentsPage'))
+const AiCallingProvidersPage = lazy(() => import('./pages/ai-calling/ProvidersPage'))
+const AiCallingIntegrationPage = lazy(() => import('./pages/ai-calling/IntegrationPage'))
+const AiCallingConsentPage = lazy(() => import('./pages/ai-calling/ConsentPage'))
+const AiCallingUsagePage = lazy(() => import('./pages/ai-calling/UsagePage'))
+const AiCallingAuditPage = lazy(() => import('./pages/ai-calling/AuditPage'))
 const Security = lazy(() => import('./pages/Security'))
 const NotFound = lazy(() => import('./pages/NotFound'))
 
@@ -179,6 +196,7 @@ const ActivityPage = lazy(() => import('./pages/resources/projects-collab').then
 const CampaignsPage = lazy(() => import('./pages/resources/marketing').then((module) => ({ default: module.CampaignsPage })))
 const SegmentsPage = lazy(() => import('./pages/resources/marketing').then((module) => ({ default: module.SegmentsPage })))
 const CampaignSendsPage = lazy(() => import('./pages/resources/marketing').then((module) => ({ default: module.CampaignSendsPage })))
+const WhatsAppAutomationPage = lazy(() => import('./pages/marketing/WhatsAppAutomationPage'))
 
 const SettingsHubPage = lazy(() => import('./pages/settings/SettingsHubPage'))
 const OrganisationPage = lazy(() => import('./pages/settings/OrganisationPage'))
@@ -261,7 +279,25 @@ export default function App() {
         <Route element={<ProtectedRoute />}>
           <Route index element={<Page><Dashboard /></Page>} />
           <Route path="/assistant" element={<Page><Assistant /></Page>} />
-          <Route path="/ai-calling" element={<Page><AiCallingOverview /></Page>} />
+          <Route path="/ai-calling" element={<Page><AiCallingLayout /></Page>}>
+            <Route index element={<Page><AiCallingOverview /></Page>} />
+            <Route path="agents" element={<Page><AiCallingAgentsPage /></Page>} />
+            <Route path="agents/:agentId" element={<Page><AiCallingAgentEditorPage /></Page>} />
+            <Route path="workflows" element={<Page><AiCallingWorkflowsPage /></Page>} />
+            <Route path="workflows/:workflowId" element={<Page><AiCallingWorkflowEditorPage /></Page>} />
+            <Route path="test-calls" element={<Page><AiCallingTestCallsPage /></Page>} />
+            <Route path="campaigns" element={<Page><AiCallingCampaignsPage /></Page>} />
+            <Route path="campaigns/:campaignId" element={<Page><AiCallingCampaignDetailPage /></Page>} />
+            <Route path="contacts" element={<Page><AiCallingContactsPage /></Page>} />
+            <Route path="calls" element={<Page><AiCallingCallsPage /></Page>} />
+            <Route path="calls/:callId" element={<Page><AiCallingCallDetailPage /></Page>} />
+            <Route path="assessments" element={<Page><AiCallingAssessmentsPage /></Page>} />
+            <Route path="providers" element={<Page><AiCallingProvidersPage /></Page>} />
+            <Route path="integration" element={<Page><AiCallingIntegrationPage /></Page>} />
+            <Route path="consent" element={<Page><AiCallingConsentPage /></Page>} />
+            <Route path="usage" element={<Page><AiCallingUsagePage /></Page>} />
+            <Route path="audit" element={<Page><AiCallingAuditPage /></Page>} />
+          </Route>
 
           <Route path="/crm/companies" element={<Page><CompaniesPage /></Page>} />
           <Route path="/crm/contacts" element={<Page><ContactsPage /></Page>} />
@@ -423,6 +459,7 @@ export default function App() {
           <Route path="/marketing/campaigns" element={<Page><CampaignsPage /></Page>} />
           <Route path="/marketing/segments" element={<Page><SegmentsPage /></Page>} />
           <Route path="/marketing/sends" element={<Page><CampaignSendsPage /></Page>} />
+          <Route path="/marketing/whatsapp" element={<Page><WhatsAppAutomationPage /></Page>} />
 
           <Route path="/settings" element={<Page><SettingsHubPage /></Page>} />
           <Route path="/settings/organisation" element={<Page><OrganisationPage /></Page>} />

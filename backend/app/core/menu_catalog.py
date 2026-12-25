@@ -31,6 +31,8 @@ ROLE_MENU_TEMPLATES: dict[str, list[str]] = {
     "team_member": ["dashboard", "assistant", "projects"],
     "guest": ["dashboard", "projects"],
     "warehouse": ["dashboard", "assistant", "inventory", "warehouse", "procurement", "sales"],
+    "marketing": ["dashboard", "assistant", "marketing", "crm"],
+    "marketing_agent": ["dashboard", "assistant", "marketing", "crm"],
     "viewer": list(MENU_KEYS),
 }
 

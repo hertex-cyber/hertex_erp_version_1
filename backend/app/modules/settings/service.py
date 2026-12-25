@@ -512,6 +512,8 @@ class SettingsService:
         if value is None:
             value = descriptor.default
         value = validate_value(descriptor, value)
+        if isinstance(value, Decimal):
+            value = float(value)
 
         if descriptor.immutable_after and await self._milestone_reached(
             db, user.tenant_id, descriptor.immutable_after

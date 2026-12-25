@@ -28,6 +28,7 @@ class Settings(BaseSettings):
     COOKIE_SAME_SITE: str = "none"
 
     REDIS_URL: str = "redis://localhost:6379/0"
+    READINESS_REQUIRE_REDIS: bool = True
 
     ANTHROPIC_API_KEY: str | None = None
     ANTHROPIC_MODEL: str = "claude-sonnet-4-20250514"
@@ -36,6 +37,9 @@ class Settings(BaseSettings):
     WHATSAPP_VERIFY_TOKEN: str | None = None
     WHATSAPP_API_BASE: str = "https://graph.facebook.com"
     WHATSAPP_API_VERSION: str = "v23.0"
+    WHATSAPP_DEFAULT_COUNTRY_CODE: str = "91"
+    WHATSAPP_SIMULATED: bool = False
+    WHATSAPP_TEMPLATE_APPROVAL_REQUIRED: bool = True
     META_APP_ID: str | None = None
     META_APP_SECRET: str | None = None
     META_OAUTH_REDIRECT_URI: str | None = None
@@ -54,12 +58,15 @@ class Settings(BaseSettings):
     AI_CALLING_WORKER_LEASE_SECONDS: int = 120
     AI_CALLING_VOICE_RUNTIME_APPROVED: bool = False
     GEMINI_API_KEY: str | None = None
-    GEMINI_LIVE_MODEL: str = "gemini-2.5-flash-native-audio-preview-12-2025"
+    GEMINI_LIVE_MODEL: str = "gemini-live-1"
     AI_CALLING_VOICE_MAX_SESSIONS: int = 20
     AI_CALLING_VOICE_MAX_FRAME_BYTES: int = 4096
+    AI_CALLING_WORKER_IN_APP: bool = False
+    AI_CALLING_WORKER_POLL_SECONDS: float = 2.0
 
     AUTO_CREATE_TABLES: bool = False
     AUTO_SEED: bool = False
+    RBAC_SYNC_ON_STARTUP: bool = True
     SEED_DEMO_DATA: bool = True
 
     SEED_ADMIN_EMAIL: str = "admin@hertex.dev"

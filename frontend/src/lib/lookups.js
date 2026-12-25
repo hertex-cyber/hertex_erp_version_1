@@ -93,6 +93,8 @@ export const LOOKUPS = {
   financeBudgets: { endpoint: '/finance/budgets', label: (item) => item.name },
   segments: { endpoint: '/marketing/segments', label: (item) => item.name },
   campaigns: { endpoint: '/marketing/campaigns', label: (item) => item.name },
+  marketingTemplates: { endpoint: '/marketing/templates', label: (item) => `${item.name} · ${item.channel}` },
+  whatsappAccounts: { endpoint: '/integrations/whatsapp/accounts', label: (item) => `${item.display_phone_number || item.verified_name || item.phone_number_id}${item.is_default ? ' · default' : ''}` },
   sessions: { endpoint: '/pos/sessions', label: (item) => `${item.terminal_name} · ${item.status}` },
   customersRaw: { endpoint: '/sales/customers', label: (item) => item.name },
 }

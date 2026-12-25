@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.correlation import get_correlation_id
 from app.core.exceptions import ForbiddenError, RateLimitError, ValidationError
+from app.modules.crm.duplicates import find_matching_contact
 from app.modules.crm.models import (
     IntakeForm,
     Lead,
@@ -677,6 +678,8 @@ async def preview_import(
         errors: list[str] = []
         normalized: dict[str, Any] = {}
         duplicate_lead_id: Optional[str] = None
+        duplicate_contact_id: Optional[str] = None
+        duplicate_entity: Optional[str] = None
         duplicate_reason: Optional[str] = None
         payload_data: Optional[dict[str, Any]] = None
         if not isinstance(row, dict):
@@ -705,9 +708,23 @@ async def preview_import(
                 if duplicate_lead is not None:
                     status = "duplicate"
                     duplicate_lead_id = str(duplicate_lead.id)
+                    duplicate_entity = "lead"
                     duplicate_count += 1
                 else:
-                    valid_count += 1
+                    duplicate_contact, contact_reason = await find_matching_contact(
+                        db,
+                        tenant_id,
+                        email=normalized.get("email"),
+                        phone=normalized.get("phone"),
+                    )
+                    if duplicate_contact is not None:
+                        status = "duplicate"
+                        duplicate_contact_id = str(duplicate_contact.id)
+                        duplicate_entity = "contact"
+                        duplicate_reason = contact_reason
+                        duplicate_count += 1
+                    else:
+                        valid_count += 1
             if duplicate_key and duplicate_key not in seen:
                 seen[duplicate_key] = index
         preview_rows.append(
@@ -717,6 +734,8 @@ async def preview_import(
                 "normalized": normalized,
                 "errors": errors,
                 "duplicate_lead_id": duplicate_lead_id,
+                "duplicate_contact_id": duplicate_contact_id,
+                "duplicate_entity": duplicate_entity,
                 "duplicate_reason": duplicate_reason,
                 "payload": payload_data,
             }
@@ -765,6 +784,8 @@ async def commit_import(
     committed = 0
     for row in batch.preview or []:
         if row.get("status") not in {"valid", "duplicate"}:
+            continue
+        if row.get("duplicate_entity") == "contact" or row.get("duplicate_contact_id"):
             continue
         payload_data = row.get("payload") or {}
         try:

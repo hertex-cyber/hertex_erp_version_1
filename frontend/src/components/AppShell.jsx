@@ -255,6 +255,36 @@ function CommandPalette({ open, onClose }) {
   )
 }
 
+const FOOTER_QUICK_LINKS = [
+  { label: 'Command centre', to: '/' },
+  { label: 'AI calling', to: '/ai-calling' },
+  { label: 'Settings', to: '/settings' },
+  { label: 'Security', to: '/settings/security' },
+  { label: 'Support', to: '/support' },
+]
+
+function ProductFooter() {
+  return (
+    <footer className="sticky bottom-0 z-20 border-t border-line/70 bg-surface/80 backdrop-blur-xl">
+      <div className="flex h-10 w-full items-center gap-3 px-4 sm:px-6 lg:px-8">
+        <Link to="/" className="flex shrink-0 items-center gap-2">
+          <BrandLogo size="sm" />
+          <span className="display text-[13px] font-semibold leading-none text-ink">Hertex</span>
+        </Link>
+        <span className="hidden h-3 w-px shrink-0 bg-line sm:inline-block" />
+        <nav className="hidden min-w-0 items-center gap-3.5 text-[11px] font-medium text-muted sm:flex">
+          {FOOTER_QUICK_LINKS.map((link) => (
+            <Link key={link.to} to={link.to} className="shrink-0 transition hover:text-ink">
+              {link.label}
+            </Link>
+          ))}
+        </nav>
+        <p className="ml-auto shrink-0 text-[11px] text-muted">© {new Date().getFullYear()} Hertex</p>
+      </div>
+    </footer>
+  )
+}
+
 export default function AppShell() {
   const [collapsed, setCollapsed] = useState(false)
   const [mobileOpen, setMobileOpen] = useState(false)
@@ -376,13 +406,11 @@ export default function AppShell() {
           </div>
         </header>
 
-        <main className="mx-auto w-full max-w-[1500px] flex-1 px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
+        <main className="w-full flex-1 px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
           <Outlet />
         </main>
 
-        <footer className="mx-auto w-full max-w-[1500px] px-4 pb-6 text-[10px] font-medium text-muted/70 sm:px-6 lg:px-8">
-          Hertex ERP · calm operations for modern retail · {new Date().getFullYear()}
-        </footer>
+        <ProductFooter />
       </div>
 
       <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} />

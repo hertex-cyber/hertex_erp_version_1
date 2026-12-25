@@ -1,7 +1,11 @@
 from datetime import date, datetime, timedelta, timezone
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
+from sqlalchemy import select
+
+from app.db.session import AsyncSessionLocal
+from app.modules.crm.models import Contact
 
 
 async def _lead_and_deal(client, auth, *, amount="100000", source="website", campaign=None):
@@ -327,20 +331,36 @@ async def test_contact_dedupe_and_merge(client, auth):
         headers=auth,
         json={"first_name": "Asha Copy", "email": f"dup-{marker}@example.com"},
     )
-    assert duplicate.status_code == 201, duplicate.text
-    assert primary.json()["dedupe_key"] == duplicate.json()["dedupe_key"]
+    assert duplicate.status_code == 409, duplicate.text
+
+    async with AsyncSessionLocal() as db:
+        primary_row = await db.scalar(
+            select(Contact).where(Contact.id == UUID(primary.json()["id"]))
+        )
+        assert primary_row is not None
+        duplicate_row = Contact(
+            tenant_id=primary_row.tenant_id,
+            created_by_id=primary_row.created_by_id,
+            first_name="Asha Copy",
+            email=f"dup-{marker}@example.com",
+            dedupe_key=primary_row.dedupe_key,
+        )
+        db.add(duplicate_row)
+        await db.commit()
+        await db.refresh(duplicate_row)
+        duplicate_id = str(duplicate_row.id)
 
     dupes = await client.get(
         "/api/v1/crm/contacts/duplicates", headers=auth, params={"size": 200}
     )
     assert dupes.status_code == 200, dupes.text
     ids = {row["id"] for row in dupes.json()["items"]}
-    assert {primary.json()["id"], duplicate.json()["id"]} <= ids
+    assert {primary.json()["id"], duplicate_id} <= ids
 
     merged = await client.post(
         f"/api/v1/crm/contacts/{primary.json()['id']}/merge",
         headers=auth,
-        json={"duplicate_id": duplicate.json()["id"]},
+        json={"duplicate_id": duplicate_id},
     )
     assert merged.status_code == 200, merged.text
     assert merged.json()["is_active"] is True

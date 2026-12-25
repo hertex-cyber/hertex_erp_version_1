@@ -22,6 +22,8 @@ from app.modules.ai_calling.contact_service import (
 )
 from app.modules.ai_calling.event_schemas import (
     CrmIntegrationHealthRead,
+    CrmIntegrationSettingsRead,
+    CrmIntegrationSettingsUpdate,
     CrmLeadEventIngestRead,
     CrmLeadEventIngestRequest,
     DeadLetterReplayRead,
@@ -37,6 +39,7 @@ from app.modules.ai_calling.events import (
     validate_event_payload,
 )
 from app.modules.ai_calling.models import (
+    CallingAgent,
     CallingCall,
     CallingContact,
     CallingCrmLink,
@@ -48,6 +51,7 @@ from app.modules.ai_calling.permissions import (
     crm_integration_enabled,
 )
 from app.modules.ai_calling.service import record_calling_audit
+from app.modules.identity.models import User
 from app.modules.settings.service import settings_service
 
 logger = logging.getLogger("hertex.ai_calling.events")
@@ -1026,6 +1030,137 @@ async def replay_dead_letter_events(
     return DeadLetterReplayRead(
         inbox_replayed=inbox_replayed,
         outbox_replayed=outbox_replayed,
+    )
+
+
+def _optional_uuid(value: Any) -> Optional[UUID]:
+    if value is None:
+        return None
+    raw = str(value).strip()
+    if not raw:
+        return None
+    try:
+        return UUID(raw)
+    except ValueError:
+        return None
+
+
+async def _published_agent_required(
+    db: AsyncSession, tenant_id: UUID, agent_id: UUID
+) -> CallingAgent:
+    agent = await db.scalar(
+        select(CallingAgent).where(
+            CallingAgent.id == agent_id,
+            CallingAgent.tenant_id == tenant_id,
+            CallingAgent.is_active.is_(True),
+        )
+    )
+    if agent is None:
+        raise ValidationError("Auto-dial agent not found in this workspace")
+    if agent.published_version_number is None:
+        raise ValidationError("Auto-dial requires an agent with a published version")
+    return agent
+
+
+async def get_crm_integration_settings(
+    db: AsyncSession, *, tenant_id: UUID
+) -> CrmIntegrationSettingsRead:
+    enabled = await crm_integration_enabled(db, tenant_id)
+    auto_dial = bool(
+        await settings_service.get(
+            db, tenant_id=tenant_id, key=CRM_AUTO_DIAL_KEY, default=False
+        )
+    )
+    agent_raw = str(
+        await settings_service.get(
+            db, tenant_id=tenant_id, key=CRM_AGENT_ID_KEY, default=""
+        )
+        or ""
+    ).strip()
+    agent_id = _optional_uuid(agent_raw)
+    if agent_id is not None:
+        agent = await db.scalar(
+            select(CallingAgent).where(
+                CallingAgent.id == agent_id,
+                CallingAgent.tenant_id == tenant_id,
+                CallingAgent.is_active.is_(True),
+            )
+        )
+        if agent is None:
+            agent_id = None
+    return CrmIntegrationSettingsRead(
+        enabled=enabled,
+        auto_dial_enabled=auto_dial,
+        agent_id=agent_id,
+    )
+
+
+async def update_crm_integration_settings(
+    db: AsyncSession,
+    user: User,
+    payload: CrmIntegrationSettingsUpdate,
+    request: Optional[Any] = None,
+) -> CrmIntegrationSettingsRead:
+    tenant_id = user.tenant_id
+    if tenant_id is None:
+        raise ValidationError("AI Calling requires a workspace")
+    current = await get_crm_integration_settings(db, tenant_id=tenant_id)
+    changes = payload.model_dump(exclude_unset=True)
+    next_enabled = bool(changes.get("enabled", current.enabled))
+    next_auto_dial = bool(changes.get("auto_dial_enabled", current.auto_dial_enabled))
+    if "agent_id" in changes:
+        next_agent_id = changes["agent_id"]
+    else:
+        next_agent_id = current.agent_id
+    if next_agent_id is not None:
+        await _published_agent_required(db, tenant_id, next_agent_id)
+    if next_auto_dial and next_agent_id is None:
+        raise ValidationError("Select a published agent before enabling auto-dial")
+
+    reason = "AI Calling CRM integration settings updated"
+    await settings_service.set(
+        db,
+        user,
+        key="ai_calling.integration.crm.enabled",
+        value=next_enabled,
+        reason=reason,
+        source="ai_calling",
+    )
+    await settings_service.set(
+        db,
+        user,
+        key=CRM_AUTO_DIAL_KEY,
+        value=next_auto_dial,
+        reason=reason,
+        source="ai_calling",
+    )
+    await settings_service.set(
+        db,
+        user,
+        key=CRM_AGENT_ID_KEY,
+        value=str(next_agent_id) if next_agent_id else "",
+        reason=reason,
+        source="ai_calling",
+    )
+    await record_calling_audit(
+        db,
+        tenant_id=tenant_id,
+        action="integration.crm.settings_updated",
+        entity_type="integration",
+        entity_id=str(tenant_id),
+        payload={
+            "enabled": next_enabled,
+            "auto_dial_enabled": next_auto_dial,
+            "agent_id": str(next_agent_id) if next_agent_id else None,
+        },
+        user=user,
+        request=request,
+    )
+    await db.commit()
+    return CrmIntegrationSettingsRead(
+        enabled=next_enabled,
+        auto_dial_enabled=next_auto_dial,
+        agent_id=next_agent_id,
     )
 
 

@@ -30,6 +30,7 @@ from app.modules.ai_calling.provider_registry import (
     is_provider_available,
 )
 from app.modules.ai_calling.service import record_calling_audit
+from app.modules.ai_calling.voice_credentials import resolve_gemini_api_key
 from app.modules.identity.models import User
 
 
@@ -40,16 +41,35 @@ def live_calling_enabled() -> bool:
     )
 
 
-def voice_runtime_ready() -> bool:
+def _production_model_ready() -> bool:
     model = settings.GEMINI_LIVE_MODEL.strip().lower()
-    production_model_ready = bool(model) and (
+    return bool(model) and (
         settings.ENVIRONMENT != "production" or "preview" not in model
     )
-    return (
-        live_calling_enabled()
-        and bool((settings.GEMINI_API_KEY or "").strip())
-        and production_model_ready
-    )
+
+
+def voice_runtime_platform_ready() -> bool:
+    return live_calling_enabled() and _production_model_ready()
+
+
+async def voice_runtime_blockers(
+    db: AsyncSession, tenant_id: UUID | None
+) -> list[str]:
+    blockers: list[str] = []
+    if not settings.INTEGRATION_LIVE_CALLS_ENABLED:
+        blockers.append("Live calls are disabled by the deployment operator")
+    if not settings.AI_CALLING_VOICE_RUNTIME_APPROVED:
+        blockers.append("The voice runtime has not passed privacy and compliance approval")
+    if not _production_model_ready():
+        blockers.append("Production requires a verified GA Gemini Live model")
+    api_key, _source = await resolve_gemini_api_key(db, tenant_id)
+    if not api_key:
+        blockers.append("Add a Gemini Live API key in AI Calling settings")
+    return blockers
+
+
+async def voice_runtime_ready(db: AsyncSession, tenant_id: UUID | None) -> bool:
+    return not await voice_runtime_blockers(db, tenant_id)
 
 
 def _require_production_encryption_key() -> None:

@@ -1,8 +1,10 @@
 import {
   Activity,
   BadgeIndianRupee,
+  BadgeCheck,
   BarChart3,
   Bell,
+  Bot,
   BookOpen,
   Boxes,
   BriefcaseBusiness,
@@ -22,6 +24,7 @@ import {
   GitBranch,
   GitPullRequest,
   Handshake,
+  History,
   Inbox,
   Landmark,
   Layers,
@@ -34,6 +37,8 @@ import {
   Paperclip,
   Monitor,
   Package,
+  PhoneCall,
+  Plug,
   Receipt,
   Send,
   Settings,
@@ -146,6 +151,24 @@ const RAW_NAV_GROUPS = [
     ],
   },
   {
+    label: 'AI Calling',
+    items: [
+      { label: 'AI Calling overview', to: '/ai-calling', icon: Sparkles, permission: 'ai_calling.setting.read' },
+      { label: 'AI agents', to: '/ai-calling/agents', icon: Bot, permission: 'ai_calling.agent.read' },
+      { label: 'Calling workflows', to: '/ai-calling/workflows', icon: Workflow, permission: 'ai_calling.workflow.read' },
+      { label: 'Test calls', to: '/ai-calling/test-calls', icon: BadgeCheck, permission: 'ai_calling.call.dispatch' },
+      { label: 'Calling campaigns', to: '/ai-calling/campaigns', icon: Megaphone, permission: 'ai_calling.campaign.read' },
+      { label: 'Calling contacts', to: '/ai-calling/contacts', icon: Users, permission: 'ai_calling.contact.read' },
+      { label: 'Call history', to: '/ai-calling/calls', icon: PhoneCall, permission: 'ai_calling.call.read' },
+      { label: 'Call assessments', to: '/ai-calling/assessments', icon: ClipboardList, permission: 'ai_calling.assessment.read' },
+      { label: 'Voice providers', to: '/ai-calling/providers', icon: Plug, permission: 'ai_calling.providerconnection.read' },
+      { label: 'CRM integration', to: '/ai-calling/integration', icon: Activity, permission: 'ai_calling.integration.read' },
+      { label: 'Consent & suppression', to: '/ai-calling/consent', icon: ShieldCheck, permission: 'ai_calling.suppression.read' },
+      { label: 'AI Calling usage', to: '/ai-calling/usage', icon: BarChart3, permission: 'ai_calling.call.read' },
+      { label: 'AI Calling audit', to: '/ai-calling/audit', icon: History, permission: 'ai_calling.audit.read' },
+    ],
+  },
+  {
     label: 'Relationships',
     items: [
       { label: 'Companies', to: '/crm/companies', icon: Building2, permission: 'crm.company.read' },
@@ -179,12 +202,6 @@ const RAW_NAV_GROUPS = [
       { label: 'WhatsApp flow builder', to: '/crm/whatsapp-flows', icon: GitBranch, permission: 'crm.journey.read' },
       { label: 'Journey enrollments', to: '/crm/journey-enrollments', icon: Workflow, permission: 'crm.journeyenrollment.read' },
       { label: 'Email events', to: '/crm/email-events', icon: Send, permission: 'crm.email.read' },
-    ],
-  },
-  {
-    label: 'AI Calling',
-    items: [
-      { label: 'Overview', to: '/ai-calling', icon: Sparkles, permission: 'ai_calling.setting.read' },
     ],
   },
   {
@@ -371,6 +388,7 @@ const RAW_NAV_GROUPS = [
       { label: 'Campaigns', to: '/marketing/campaigns', icon: Megaphone, permission: 'marketing.campaign.read' },
       { label: 'Segments', to: '/marketing/segments', icon: Users, permission: 'marketing.segment.read' },
       { label: 'Campaign sends', to: '/marketing/sends', icon: Send, permission: 'marketing.campaignsend.read' },
+      { label: 'WhatsApp automation', to: '/marketing/whatsapp', icon: MessageSquare, permission: 'marketing.whatsapp.account.read', feature: 'features.module.marketing.whatsapp.enabled' },
     ],
   },
   {

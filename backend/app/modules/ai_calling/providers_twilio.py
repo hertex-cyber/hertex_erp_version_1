@@ -3,6 +3,7 @@ import hashlib
 import hmac
 from collections.abc import Mapping
 from typing import Any, Optional
+from urllib.parse import urlencode
 
 import httpx
 
@@ -149,7 +150,10 @@ class TwilioProvider(CallingProvider):
             for event in ("initiated", "ringing", "answered", "completed"):
                 form.append(("StatusCallbackEvent", event))
         data = await self._request(
-            "POST", self._url("Calls.json"), data=form
+            "POST",
+            self._url("Calls.json"),
+            content=urlencode(form),
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
         )
         sid = data.get("sid")
         if not sid:
@@ -179,7 +183,8 @@ class TwilioProvider(CallingProvider):
         data = await self._request(
             "POST",
             self._url(f"Calls/{provider_call_id}.json"),
-            data={"Status": "canceled"},
+            content=urlencode({"Status": "canceled"}),
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
         )
         return ProviderTerminationResult(
             provider_call_id=provider_call_id,

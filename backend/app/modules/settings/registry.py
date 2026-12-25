@@ -67,14 +67,21 @@ def _d(**kwargs) -> SettingDescriptor:
     return SettingDescriptor(**kwargs)
 
 
-def _secret(key: str, label: str, *, aliases: tuple[str, ...] = ()) -> SettingDescriptor:
+def _secret(
+    key: str,
+    label: str,
+    *,
+    aliases: tuple[str, ...] = (),
+    module: str = "integrations",
+    help: str = "Encrypted integration credential; writes are masked and audited.",
+) -> SettingDescriptor:
     return _d(
         key=key,
         type="secret",
         default="",
-        module="integrations",
+        module=module,
         label=label,
-        help="Encrypted integration credential; writes are masked and audited.",
+        help=help,
         scopes=("tenant",),
         critical=True,
         data_impact="dpdp",
@@ -591,6 +598,36 @@ DESCRIPTORS: tuple[SettingDescriptor, ...] = (
         scopes=("tenant", "user"),
     ),
     _d(
+        key="features.module.marketing.whatsapp.enabled",
+        type="bool",
+        default=True,
+        module="features",
+        label="WhatsApp automation",
+        help="Controls tenant access to WhatsApp Business accounts, templates and campaigns.",
+        scopes=("tenant",),
+    ),
+    _d(
+        key="marketing.whatsapp.consent_expiry_days",
+        type="int",
+        default=365,
+        module="marketing",
+        label="WhatsApp marketing consent validity (days)",
+        help="Recorded WhatsApp marketing opt-in older than this many days requires a fresh opt-in for template sends. Set 0 to disable expiry.",
+        scopes=("tenant",),
+        min=0,
+        max=3650,
+    ),
+    _d(
+        key="marketing.whatsapp.default_language",
+        type="string",
+        default="en",
+        module="marketing",
+        label="Default WhatsApp template language",
+        help="Default language code used when creating or syncing WhatsApp templates.",
+        scopes=("tenant",),
+        regex=r"^[A-Za-z]{2,3}(?:[-_][A-Za-z0-9]{2,8})?$",
+    ),
+    _d(
         key="features.module.support.enabled",
         type="bool",
         default=True,
@@ -657,6 +694,12 @@ DESCRIPTORS: tuple[SettingDescriptor, ...] = (
         min=1,
         max=3650,
         data_impact="retention",
+    ),
+    _secret(
+        "ai_calling.gemini.api_key",
+        "Gemini Live API key",
+        module="ai_calling",
+        help="Tenant-owned Google Gemini API key used for AI Calling voice sessions. Write-only; stored encrypted.",
     ),
     _d(
         key="features.numbering.engine",
@@ -808,6 +851,31 @@ DESCRIPTORS: tuple[SettingDescriptor, ...] = (
         "sap_s4hana.webhook_secret",
         "SAP Integration Suite webhook secret",
         aliases=("integrations.external.sap_s4hana.webhook_secret",),
+    ),
+    _secret(
+        "integrations.meta.app_id",
+        "Meta app ID",
+        help="Tenant-owned Meta app ID used for social account connections.",
+    ),
+    _secret(
+        "integrations.meta.app_secret",
+        "Meta app secret",
+        help="Tenant-owned Meta app secret; write-only and stored encrypted.",
+    ),
+    _secret(
+        "integrations.meta.redirect_uri",
+        "Meta OAuth redirect URI",
+        help="HTTPS callback URL configured in the tenant's Meta app.",
+    ),
+    _secret(
+        "integrations.meta.config_id",
+        "Meta OAuth config ID",
+        help="Facebook Login for Business configuration ID for the tenant's Meta app.",
+    ),
+    _secret(
+        "integrations.meta.webhook_verify_token",
+        "Meta webhook verify token",
+        help="Verify token configured in the tenant's Meta webhook subscription.",
     ),
 )
 

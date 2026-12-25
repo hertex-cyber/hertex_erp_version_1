@@ -22,7 +22,19 @@ from app.core.security import hash_token, new_jti
 from app.db.session import get_db
 from app.modules.crm.models import SocialAccount
 from app.modules.identity.models import AuthToken, User
+from app.modules.integrations.meta_credentials import (
+    get_meta_config_view,
+    resolve_meta_oauth_config,
+    save_meta_config,
+    validate_meta_config,
+)
 from app.modules.integrations.models import ChannelBinding
+from app.modules.integrations.whatsapp_service import ensure_default_account, upsert_connected_account
+from app.modules.integrations.schemas import (
+    MetaAppConfigRead,
+    MetaAppConfigUpsert,
+    MetaAppConfigValidationRead,
+)
 
 router = APIRouter(prefix="/integrations/social/meta", tags=["Integrations · Social OAuth"])
 
@@ -33,25 +45,14 @@ class MetaApiError(Exception):
     """A Meta request failed without exposing provider response details."""
 
 
-def _configured() -> tuple[str, str, str, str]:
-    app_id = settings.META_APP_ID
-    app_secret = settings.META_APP_SECRET
-    redirect_uri = settings.META_OAUTH_REDIRECT_URI
-    config_id = settings.META_OAUTH_CONFIG_ID
-    if not app_id or not app_secret or not redirect_uri:
+async def _configured(db: AsyncSession, tenant_id: UUID | None) -> tuple[str, str, str, str]:
+    config = await resolve_meta_oauth_config(db, tenant_id)
+    if config.missing:
         raise HTTPException(
             status_code=503,
             detail=(
-                "Meta OAuth is not configured. Set META_APP_ID, META_APP_SECRET and "
-                "META_OAUTH_REDIRECT_URI in the backend environment."
-            ),
-        )
-    if not config_id:
-        raise HTTPException(
-            status_code=503,
-            detail=(
-                "Set META_OAUTH_CONFIG_ID to a Facebook Login for Business "
-                "configuration that includes the required CRM permissions."
+                "Meta OAuth is not configured for this workspace. Save Meta app "
+                "credentials in CRM Social accounts first."
             ),
         )
     if len(settings.SETTINGS_ENCRYPTION_KEY.strip()) < 32:
@@ -62,7 +63,7 @@ def _configured() -> tuple[str, str, str, str]:
                 "connecting social accounts."
             ),
         )
-    return app_id, app_secret, redirect_uri, config_id
+    return config.app_id, config.app_secret, config.redirect_uri, config.config_id
 
 
 def _graph_url(path: str) -> str:
@@ -159,6 +160,21 @@ async def _upsert_account(
     account.provider_metadata = metadata or {}
     _put_token(account, token, expires_at)
 
+    if channel == "whatsapp":
+        await upsert_connected_account(
+            db,
+            user=user,
+            phone_number_id=external_id,
+            waba_id=(metadata or {}).get("waba_id"),
+            display_name=display_name,
+            display_phone_number=(metadata or {}).get("display_phone_number"),
+            token=token,
+            expires_at=expires_at,
+            metadata=metadata or {},
+        )
+        if user.tenant_id:
+            await ensure_default_account(db, user.tenant_id)
+
     provider = "whatsapp" if channel == "whatsapp" else "meta"
     binding = await db.scalar(
         select(ChannelBinding).where(
@@ -204,6 +220,58 @@ def _finish_url(
     return f"{settings.FRONTEND_BASE_URL.rstrip('/')}/crm/social/accounts?{query}"
 
 
+@router.get("/config", response_model=MetaAppConfigRead)
+async def get_meta_app_config(
+    user: User = Depends(
+        require_permissions(
+            "crm.socialaccount.create",
+            "integrations.channel.manage",
+            "settings.setting.read",
+        )
+    ),
+    db: AsyncSession = Depends(get_db),
+):
+    return await get_meta_config_view(db, user.tenant_id)
+
+
+@router.put("/config", response_model=MetaAppConfigRead)
+async def put_meta_app_config(
+    payload: MetaAppConfigUpsert,
+    user: User = Depends(
+        require_permissions(
+            "crm.socialaccount.create",
+            "integrations.channel.manage",
+            "system.settings.manage",
+        )
+    ),
+    db: AsyncSession = Depends(get_db),
+):
+    return await save_meta_config(
+        db,
+        user,
+        app_id=payload.app_id,
+        app_secret=payload.app_secret,
+        redirect_uri=payload.redirect_uri,
+        config_id=payload.config_id,
+        webhook_verify_token=payload.webhook_verify_token,
+        reason=payload.reason or "",
+    )
+
+
+@router.post("/config/validate", response_model=MetaAppConfigValidationRead)
+async def validate_meta_app_config(
+    user: User = Depends(
+        require_permissions(
+            "crm.socialaccount.create",
+            "integrations.channel.manage",
+            "system.settings.manage",
+        )
+    ),
+    db: AsyncSession = Depends(get_db),
+):
+    return await validate_meta_config(db, user.tenant_id)
+
+
 @router.get(
     "/connect",
     dependencies=[Depends(require_permissions("crm.socialaccount.create"))],
@@ -212,7 +280,7 @@ async def start_meta_oauth(
     user: User = Depends(require_permissions("crm.socialaccount.create")),
     db: AsyncSession = Depends(get_db),
 ):
-    app_id, _app_secret, redirect_uri, config_id = _configured()
+    app_id, _app_secret, redirect_uri, config_id = await _configured(db, user.tenant_id)
     tenant_id = user.tenant_id
     if tenant_id is None:
         raise ValidationError("A tenant is required to connect social accounts")
@@ -275,7 +343,7 @@ async def meta_oauth_callback(
     if user is None:
         return RedirectResponse(_finish_url("error"))
 
-    app_id, app_secret, redirect_uri, _config_id = _configured()
+    app_id, app_secret, redirect_uri, _config_id = await _configured(db, user.tenant_id)
     try:
         short_token = await _graph_request(
             "/oauth/access_token",

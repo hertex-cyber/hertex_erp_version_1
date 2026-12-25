@@ -34,9 +34,10 @@ from app.modules.ai_calling.models import (
 from app.modules.ai_calling.provider_service import (
     _validate_twilio_urls,
     decrypt_credentials,
-    voice_runtime_ready,
+    voice_runtime_platform_ready,
 )
 from app.modules.ai_calling.providers_twilio import TwilioProvider
+from app.modules.ai_calling.voice_credentials import resolve_gemini_api_key
 
 MAX_START_MESSAGE_BYTES = 16_384
 MAX_TRANSCRIPT_CHARS = 20_000
@@ -48,6 +49,9 @@ _ULAW_BIAS = 0x84
 _ULAW_CLIP = 32635
 _GEMINI_WEBSOCKET_LOGGER = logging.Logger("ai_calling.gemini.websocket")
 _GEMINI_WEBSOCKET_LOGGER.disabled = True
+_LOGGER = logging.getLogger(__name__)
+_LOCAL_VOICE_LEASES: dict[str, str] = {}
+_LOCAL_VOICE_LOCK = asyncio.Lock()
 
 
 def _production_public_https(url: str) -> bool:
@@ -234,19 +238,21 @@ def gemini_pcm_to_twilio_mulaw(payload: bytes) -> bytes:
     return bytes(output)
 
 
-async def connect_gemini_live():
+async def connect_gemini_live(api_key: str):
     import websockets
 
     model = settings.GEMINI_LIVE_MODEL.strip()
     if not model or len(model) > 120 or any(char.isspace() for char in model):
         raise RuntimeError("Gemini Live model configuration is invalid")
+    if not (api_key or "").strip():
+        raise RuntimeError("Gemini API key is not configured")
     endpoint = (
         "wss://generativelanguage.googleapis.com/ws/"
         "google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
     )
     return await websockets.connect(
         endpoint,
-        additional_headers={"x-goog-api-key": settings.GEMINI_API_KEY or ""},
+        additional_headers={"x-goog-api-key": api_key},
         open_timeout=10,
         close_timeout=3,
         max_size=64 * 1024,
@@ -256,7 +262,20 @@ async def connect_gemini_live():
     )
 
 
-async def claim_voice_capacity(call_id: UUID, ttl_seconds: int) -> tuple[Redis, str, list[str]] | None:
+async def _claim_local_voice_capacity(
+    call_key: str, token: str
+) -> tuple[None, str, list[str]] | None:
+    limit = max(1, min(settings.AI_CALLING_VOICE_MAX_SESSIONS, 200))
+    async with _LOCAL_VOICE_LOCK:
+        if call_key in _LOCAL_VOICE_LEASES or len(_LOCAL_VOICE_LEASES) >= limit:
+            return None
+        _LOCAL_VOICE_LEASES[call_key] = token
+        return None, token, [call_key]
+
+
+async def claim_voice_capacity(
+    call_id: UUID, ttl_seconds: int
+) -> tuple[Redis | None, str, list[str]] | None:
     redis = Redis.from_url(
         settings.REDIS_URL,
         decode_responses=True,
@@ -287,12 +306,26 @@ async def claim_voice_capacity(call_id: UUID, ttl_seconds: int) -> tuple[Redis, 
         await redis.aclose()
         return None
     except Exception:
-        await redis.aclose()
-        raise
+        try:
+            await redis.aclose()
+        except Exception:
+            pass
+        _LOGGER.warning(
+            "AI Calling voice Redis unavailable; using in-process capacity lease"
+        )
+        return await _claim_local_voice_capacity(call_key, token)
 
 
-async def release_voice_capacity(lease: tuple[Redis, str, list[str]]) -> None:
+async def release_voice_capacity(
+    lease: tuple[Redis | None, str, list[str]]
+) -> None:
     redis, token, keys = lease
+    if redis is None:
+        async with _LOCAL_VOICE_LOCK:
+            for key in keys:
+                if _LOCAL_VOICE_LEASES.get(key) == token:
+                    del _LOCAL_VOICE_LEASES[key]
+        return
     try:
         for key in keys:
             await redis.eval(
@@ -302,8 +335,13 @@ async def release_voice_capacity(lease: tuple[Redis, str, list[str]]) -> None:
                 key,
                 token,
             )
+    except Exception:
+        _LOGGER.warning("AI Calling voice Redis lease release failed")
     finally:
-        await redis.aclose()
+        try:
+            await redis.aclose()
+        except Exception:
+            pass
 
 
 async def _connection_for(
@@ -355,7 +393,7 @@ async def inbound_voice_webhook(
     connection_id: UUID,
     form_items: list[tuple[str, str]],
 ) -> str:
-    if not voice_runtime_ready():
+    if not voice_runtime_platform_ready():
         raise HTTPException(status_code=503, detail="Live voice runtime is disabled")
     connection = await _connection_for(db, connection_id)
     if connection is None or connection.tenant_id is None:
@@ -467,7 +505,7 @@ async def outbound_voice_webhook(
     call_id: UUID,
     form_items: list[tuple[str, str]],
 ) -> str:
-    if not voice_runtime_ready():
+    if not voice_runtime_platform_ready():
         raise HTTPException(status_code=503, detail="Live voice runtime is disabled")
     connection = await _connection_for(db, connection_id)
     if connection is None or connection.tenant_id is None:
@@ -502,7 +540,7 @@ async def stream_status_webhook(
     connection_id: UUID,
     form_items: list[tuple[str, str]],
 ) -> None:
-    if not voice_runtime_ready():
+    if not voice_runtime_platform_ready():
         raise HTTPException(status_code=503, detail="Live voice runtime is disabled")
     connection = await _connection_for(db, connection_id)
     if connection is None or connection.tenant_id is None:
@@ -658,38 +696,50 @@ def _agent_prompt(config: dict[str, Any]) -> str:
     return prompt[:30_000]
 
 
+def _speech_config(config: dict[str, Any]) -> dict[str, Any] | None:
+    voice = str(config.get("voice") or "").strip()
+    if not voice or voice.lower() == "default":
+        return None
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,40}", voice):
+        return None
+    return {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": voice}}}
+
+
 def _setup_message(config: dict[str, Any]) -> str:
-    return json.dumps(
-        {
-            "setup": {
-                "model": f"models/{settings.GEMINI_LIVE_MODEL.strip()}",
-                "generationConfig": {"responseModalities": ["AUDIO"]},
-                "systemInstruction": {"parts": [{"text": _agent_prompt(config)}]},
-                "inputAudioTranscription": {},
-                "outputAudioTranscription": {},
-            }
-        },
-        separators=(",", ":"),
-    )
+    setup: dict[str, Any] = {
+        "model": f"models/{settings.GEMINI_LIVE_MODEL.strip()}",
+        "generationConfig": {"responseModalities": ["AUDIO"]},
+        "systemInstruction": {"parts": [{"text": _agent_prompt(config)}]},
+        "inputAudioTranscription": {},
+        "outputAudioTranscription": {},
+    }
+    speech_config = _speech_config(config)
+    if speech_config:
+        setup["generationConfig"]["speechConfig"] = speech_config
+    return json.dumps({"setup": setup}, separators=(",", ":"))
 
 
 async def _persist_transcript(
-    db: AsyncSession, call: CallingCall, segments: list[dict[str, Any]]
+    db: AsyncSession,
+    *,
+    tenant_id: UUID,
+    call_id: UUID,
+    segments: list[dict[str, Any]],
 ) -> None:
     from sqlalchemy import func
 
     current_sequence = await db.scalar(
         select(func.max(CallingTranscriptSegment.sequence)).where(
-            CallingTranscriptSegment.tenant_id == call.tenant_id,
-            CallingTranscriptSegment.call_id == call.id,
+            CallingTranscriptSegment.tenant_id == tenant_id,
+            CallingTranscriptSegment.call_id == call_id,
         )
     )
     next_sequence = (current_sequence if current_sequence is not None else -1) + 1
     for sequence, item in enumerate(segments, start=next_sequence):
         db.add(
             CallingTranscriptSegment(
-                tenant_id=call.tenant_id,
-                call_id=call.id,
+                tenant_id=tenant_id,
+                call_id=call_id,
                 sequence=sequence,
                 speaker=item["speaker"],
                 start_ms=item["start_ms"],
@@ -705,7 +755,9 @@ async def _pump_stream(
     websocket: WebSocket,
     gemini: Any,
     db: AsyncSession,
-    call: CallingCall,
+    *,
+    tenant_id: UUID,
+    call_id: UUID,
     stream_sid: str,
     frame_bytes: int,
     max_duration: int,
@@ -824,7 +876,12 @@ async def _pump_stream(
                     transcript_chars += len(text)
                     transcript_segment_count += 1
             if new_segments:
-                await _persist_transcript(db, call, new_segments)
+                await _persist_transcript(
+                    db,
+                    tenant_id=tenant_id,
+                    call_id=call_id,
+                    segments=new_segments,
+                )
                 await db.commit()
 
     tasks = [asyncio.create_task(send_audio()), asyncio.create_task(receive_audio())]
@@ -849,11 +906,8 @@ async def _pump_stream(
 
 async def voice_stream(websocket: WebSocket, db: AsyncSession) -> None:
     await websocket.accept()
-    if not voice_runtime_ready():
+    if not voice_runtime_platform_ready():
         await websocket.close(code=1008, reason="Voice runtime disabled")
-        return
-    if not (settings.GEMINI_API_KEY or "").strip():
-        await websocket.close(code=1011, reason="Voice provider unavailable")
         return
     if SESSION_SEMAPHORE.locked():
         await websocket.close(code=1013, reason="Voice session capacity reached")
@@ -861,6 +915,7 @@ async def voice_stream(websocket: WebSocket, db: AsyncSession) -> None:
     await SESSION_SEMAPHORE.acquire()
     gemini = None
     lease = None
+    call_id: UUID | None = None
     try:
         try:
             start_event = None
@@ -876,7 +931,9 @@ async def voice_stream(websocket: WebSocket, db: AsyncSession) -> None:
             if start_event is None or start_event.get("event") != "start":
                 raise ValueError("Twilio stream start event is missing")
             connection, call, config = await _load_stream_context(db, start_event)
-            if not connection.tenant_id or call.tenant_id != connection.tenant_id:
+            call_id = call.id
+            tenant_id = call.tenant_id
+            if not connection.tenant_id or tenant_id != connection.tenant_id:
                 raise ValueError("Call tenant does not match provider connection")
             stream_sid = str(start_event.get("start", {}).get("streamSid") or "")
             if not stream_sid or len(stream_sid) > 100:
@@ -885,11 +942,15 @@ async def voice_stream(websocket: WebSocket, db: AsyncSession) -> None:
             max_duration = max(30, min(max_duration, 3600))
             if db.in_transaction():
                 await db.rollback()
-            lease = await claim_voice_capacity(call.id, max_duration + 60)
+            api_key, _source = await resolve_gemini_api_key(db, tenant_id)
+            if not api_key:
+                await websocket.close(code=1011, reason="Voice provider unavailable")
+                return
+            lease = await claim_voice_capacity(call_id, max_duration + 60)
             if lease is None:
                 await websocket.close(code=1013, reason="Voice session capacity reached")
                 return
-            gemini = await connect_gemini_live()
+            gemini = await connect_gemini_live(api_key)
             await gemini.send(_setup_message(config))
             setup = json.loads(await asyncio.wait_for(gemini.recv(), timeout=10))
             if "setupComplete" not in setup and "setup_complete" not in setup:
@@ -918,18 +979,23 @@ async def voice_stream(websocket: WebSocket, db: AsyncSession) -> None:
                 websocket,
                 gemini,
                 db,
-                call,
+                tenant_id=tenant_id,
+                call_id=call_id,
                 stream_sid=stream_sid,
                 frame_bytes=max(160, min(settings.AI_CALLING_VOICE_MAX_FRAME_BYTES, 8192)),
                 max_duration=max_duration,
             )
-        except (ValueError, KeyError, TypeError, json.JSONDecodeError):
+        except (ValueError, KeyError, TypeError, json.JSONDecodeError) as exc:
+            _LOGGER.warning("Rejected AI Calling voice stream: %s", exc)
             await websocket.close(code=1008, reason="Invalid voice stream")
         except (asyncio.TimeoutError, TimeoutError):
             await websocket.close(code=1001, reason="Voice session ended")
         except WebSocketDisconnect:
             pass
         except Exception:
+            _LOGGER.exception(
+                "AI Calling voice stream failed for call %s", call_id
+            )
             await websocket.close(code=1011, reason="Voice session failed")
     finally:
         try:

@@ -2,6 +2,7 @@ from uuid import UUID, uuid4
 
 import pytest
 
+from app.core.config import settings
 from app.db.session import AsyncSessionLocal
 from app.modules.ai_calling.service import record_calling_audit
 
@@ -37,7 +38,10 @@ async def _set_bool(client, headers: dict[str, str], key: str, value: bool = Tru
 
 
 @pytest.mark.asyncio
-async def test_ai_calling_entitlement_is_tenant_scoped_and_works_standalone(client):
+async def test_ai_calling_entitlement_is_tenant_scoped_and_works_standalone(client, monkeypatch):
+    monkeypatch.setattr(settings, "INTEGRATION_LIVE_CALLS_ENABLED", False)
+    monkeypatch.setattr(settings, "AI_CALLING_VOICE_RUNTIME_APPROVED", False)
+    monkeypatch.setattr(settings, "GEMINI_API_KEY", None)
     tenant_a, tenant_a_id = await _register_tenant(client, "calling-a")
     tenant_b, tenant_b_id = await _register_tenant(client, "calling-b")
 
@@ -60,7 +64,7 @@ async def test_ai_calling_entitlement_is_tenant_scoped_and_works_standalone(clie
         "live_calling_blockers": [
             "Live calls are disabled by the deployment operator",
             "The voice runtime has not passed privacy and compliance approval",
-            "The server-side Gemini Live API key is not configured",
+            "Add a Gemini Live API key in AI Calling settings",
         ],
     }
 

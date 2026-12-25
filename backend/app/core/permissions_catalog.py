@@ -114,7 +114,7 @@ MODULE_RESOURCES: dict[str, list[str]] = {
         "outbox",
     ],
     "support": ["ticket", "ticketmessage"],
-    "marketing": ["campaign", "segment", "campaignsend", "template", "suppression"],
+    "marketing": ["campaign", "segment", "campaignsend", "template", "suppression", "whatsappaccount"],
     "ai_calling": [
         "agent", "agentversion", "workflow", "workflowversion", "contact", "campaign",
         "campaignrecipient", "calljob", "call", "callevent", "transcript", "assessment",
@@ -183,6 +183,11 @@ EXTRA_PERMISSIONS: dict[str, tuple[str, str, str]] = {
     "marketing.campaign.process": ("marketing", "process", "Process campaign recipient batches"),
     "marketing.campaign.replay": ("marketing", "replay", "Replay failed marketing recipients"),
     "marketing.template.approve": ("marketing", "approve", "Approve marketing templates"),
+    "marketing.template.submit": ("marketing", "submit", "Submit marketing templates to Meta"),
+    "marketing.template.sync": ("marketing", "sync", "Sync Meta WhatsApp templates"),
+    "marketing.whatsapp.account.manage": ("marketing", "manage", "Manage tenant WhatsApp Business accounts"),
+    "marketing.whatsapp.account.read": ("marketing", "read", "View tenant WhatsApp Business accounts"),
+    "marketing.campaign.test_send": ("marketing", "test", "Send a test WhatsApp campaign message"),
     "marketing.recipient.read": ("marketing", "read", "View marketing recipient ledger"),
     "marketing.report.read": ("marketing", "read", "View marketing campaign reports"),
     "crm.lead.convert": ("crm", "convert", "Convert qualified leads into deals"),
@@ -349,6 +354,13 @@ def role_templates() -> dict[str, dict]:
     finance = _prefixed(every, "finance.", "procurement.")
     hr = _prefixed(every, "hr.")
     projects = _prefixed(every, "projects.")
+    marketing = _prefixed(every, "marketing.")
+    marketing_agent = {
+        code
+        for code in marketing
+        if code.endswith(".read")
+        or code in {"marketing.campaign.process", "marketing.campaign.test_send"}
+    } | {"crm.lead.read", "crm.contact.read", "crm.consent.read"}
     common = {
         "analytics.dashboard.read",
         "ai.assistant.use",
@@ -459,6 +471,16 @@ def role_templates() -> dict[str, dict]:
         "warehouse": {
             "name": "Warehouse",
             "codes": inventory | common | {"sales.order.fulfill"},
+            "system": True,
+        },
+        "marketing": {
+            "name": "Marketing Manager",
+            "codes": marketing | common | {"crm.lead.read", "crm.contact.read", "crm.consent.read"},
+            "system": True,
+        },
+        "marketing_agent": {
+            "name": "Marketing Agent",
+            "codes": marketing_agent | common,
             "system": True,
         },
         "viewer": {"name": "Viewer", "codes": safe_reads | common, "system": True},

@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.correlation import get_correlation_id
+from app.core.audit import record_audit
 from app.core.crypto import SecretDecryptionError, decrypt
 from app.core.deps import require_permissions
 from app.core.events import publish
@@ -27,6 +28,10 @@ from app.modules.crm.service import (
 )
 from app.modules.identity.models import Tenant, User
 from app.modules.integrations.adapters import MetaLeadAdapter
+from app.modules.integrations.meta_credentials import (
+    resolve_meta_webhook_app_secret,
+    resolve_meta_webhook_verify_token,
+)
 from app.modules.integrations.models import ChannelBinding, ChannelMessage, WebhookEvent
 from app.modules.integrations.schemas import (
     ChannelBindingCreate,
@@ -35,6 +40,9 @@ from app.modules.integrations.schemas import (
     SendMessageRequest,
     SendMessageResponse,
     WebhookEventRead,
+    WhatsAppAccountConnectRequest,
+    WhatsAppAccountRead,
+    WhatsAppAccountUpdate,
 )
 from app.modules.integrations.service import (
     record_webhook_event,
@@ -113,40 +121,151 @@ async def whatsapp_verify(request: Request):
     return PlainTextResponse("verification failed", status_code=403)
 
 
-@router.post("/whatsapp/webhook", tags=["Integrations · WhatsApp"])
-async def whatsapp_webhook(request: Request, db: AsyncSession = Depends(get_db)):
+@router.get(
+    "/whatsapp/webhook/{tenant_id}",
+    response_class=PlainTextResponse,
+    tags=["Integrations · WhatsApp"],
+)
+async def whatsapp_tenant_verify(
+    tenant_id: UUID, request: Request, db: AsyncSession = Depends(get_db)
+):
+    params = request.query_params
+    verify_token = await resolve_meta_webhook_verify_token(db, tenant_id)
+    if (
+        params.get("hub.mode") == "subscribe"
+        and verify_token
+        and params.get("hub.verify_token") == verify_token
+    ):
+        return PlainTextResponse(params.get("hub.challenge", ""))
+    return PlainTextResponse("verification failed", status_code=403)
+
+
+async def _whatsapp_webhook(
+    request: Request,
+    db: AsyncSession,
+    *,
+    tenant_id_hint: Optional[UUID] = None,
+) -> dict[str, Any]:
+    from app.modules.integrations.whatsapp_service import (
+        is_opt_out_message,
+        process_account_health_update,
+        process_status_updates,
+        process_template_status_updates,
+        record_opt_out,
+    )
+
     raw = await request.body()
-    signature_valid = verify_meta_signature(raw, request.headers.get("x-hub-signature-256"))
+    secret = None
+    if tenant_id_hint is not None:
+        secret = await resolve_meta_webhook_app_secret(db, tenant_id_hint)
+        if not secret:
+            raise ForbiddenError("Meta app secret is not configured for this workspace")
+    signature_valid = verify_meta_signature(
+        raw, request.headers.get("x-hub-signature-256"), secret=secret
+    )
     if not signature_valid:
         raise ForbiddenError("Invalid WhatsApp webhook signature")
-    payload = json.loads(raw or b"{}")
+    try:
+        payload = json.loads(raw or b"{}")
+    except json.JSONDecodeError as exc:
+        raise ForbiddenError("Invalid WhatsApp webhook payload") from exc
+    if not isinstance(payload, dict):
+        raise ForbiddenError("Invalid WhatsApp webhook payload")
+
     created = 0
     duplicates = 0
+    status_processed = 0
+    status_duplicates = 0
+    template_updates = 0
+    health_updates = 0
+    opt_outs = 0
     message_ids: list[str] = []
-    tenant_id: Optional[UUID] = None
+    tenant_id: Optional[UUID] = tenant_id_hint
+    processed_tenant_ids: set[UUID] = set()
 
     for entry in payload.get("entry", []):
-        external_ref = (
+        if not isinstance(entry, dict):
+            continue
+        entry_ref = (
             (entry.get("metadata") or {}).get("phone_number_id") or entry.get("id")
         )
-        resolved_tenant = await resolve_tenant_id(db, "whatsapp", external_ref) or (
-            await resolve_tenant_id(db, "meta", external_ref)
-        )
-        if resolved_tenant is None:
-            if settings.ENVIRONMENT == "production":
-                logger.warning(
-                    "integrations.webhook.unmapped_tenant external_ref=%s",
-                    external_ref,
-                    extra={"correlation_id": get_correlation_id()},
-                )
-                raise ForbiddenError("No tenant mapping for webhook")
-            resolved_tenant = await _default_tenant_id(db)
-        tenant_id = resolved_tenant
-        if tenant_id is None:
-            raise ForbiddenError("No tenant mapping for webhook")
-        for change in entry.get("changes", []):
+        entry_tenant = tenant_id_hint
+        if entry_tenant is None:
+            entry_tenant = (
+                await resolve_tenant_id(db, "whatsapp", entry_ref)
+                or await resolve_tenant_id(db, "whatsapp_waba", entry_ref)
+                or await resolve_tenant_id(db, "meta", entry_ref)
+            )
+        entry_processed = False
+        for change in entry.get("changes") or []:
+            if not isinstance(change, dict):
+                continue
             value = change.get("value", {}) or {}
-            if change.get("field") == "leadgen" or value.get("leadgen_id"):
+            field_name = str(change.get("field") or "")
+            value_metadata = value.get("metadata") if isinstance(value.get("metadata"), dict) else {}
+            change_ref = (
+                value_metadata.get("phone_number_id")
+                or value.get("phone_number_id")
+                or entry_ref
+            )
+            if tenant_id_hint is not None:
+                tenant_id = tenant_id_hint
+            else:
+                resolved_tenant = await resolve_tenant_id(db, "whatsapp", change_ref)
+                if resolved_tenant is None and change_ref != entry_ref:
+                    resolved_tenant = await resolve_tenant_id(db, "meta", change_ref)
+                if resolved_tenant is None:
+                    resolved_tenant = entry_tenant
+                if resolved_tenant is None:
+                    if settings.ENVIRONMENT == "production":
+                        logger.warning(
+                            "integrations.webhook.unmapped_tenant external_ref=%s",
+                            change_ref or entry_ref,
+                            extra={"correlation_id": get_correlation_id()},
+                        )
+                        raise ForbiddenError("No tenant mapping for webhook")
+                    resolved_tenant = await _default_tenant_id(db)
+                tenant_id = resolved_tenant
+            if tenant_id is None:
+                raise ForbiddenError("No tenant mapping for webhook")
+            processed_tenant_ids.add(tenant_id)
+            entry_processed = True
+
+            if (
+                ("quality" in field_name or "account" in field_name or "capability" in field_name)
+                and not value.get("message_template_id")
+            ):
+                result = await process_account_health_update(
+                    db,
+                    tenant_id,
+                    str(value.get("phone_number_id") or change_ref or entry_ref or ""),
+                    {**value, "field": field_name},
+                )
+                if result.get("status") == "updated":
+                    health_updates += 1
+                continue
+
+            if field_name == "message_template_status_update" or value.get(
+                "message_template_id"
+            ) or value.get("message_template_name"):
+                result = await process_template_status_updates(db, tenant_id, value)
+                if result.get("status") == "duplicate":
+                    duplicates += 1
+                elif result.get("status") != "ignored":
+                    template_updates += 1
+                continue
+
+            statuses = value.get("statuses") if isinstance(value.get("statuses"), list) else []
+            if statuses:
+                result = await process_status_updates(
+                    db, tenant_id, statuses, signature_valid=signature_valid
+                )
+                status_processed += result["processed"]
+                status_duplicates += result["duplicates"]
+                duplicates += result["duplicates"]
+                continue
+
+            if field_name == "leadgen" or value.get("leadgen_id"):
                 leadgen_id = str(value.get("leadgen_id") or "")
                 if not leadgen_id:
                     continue
@@ -167,7 +286,7 @@ async def whatsapp_webhook(request: Request, db: AsyncSession = Depends(get_db))
                         select(SocialAccount).where(
                             SocialAccount.tenant_id == tenant_id,
                             SocialAccount.channel == "facebook",
-                            SocialAccount.external_account_id == str(external_ref or ""),
+                            SocialAccount.external_account_id == str(entry_ref or ""),
                             SocialAccount.is_active.is_(True),
                         )
                     )
@@ -222,6 +341,8 @@ async def whatsapp_webhook(request: Request, db: AsyncSession = Depends(get_db))
 
             contact = (value.get("contacts") or [{}])[0]
             for message in value.get("messages", []):
+                if not isinstance(message, dict):
+                    continue
                 external_id = message.get("id")
                 if not external_id:
                     continue
@@ -231,7 +352,7 @@ async def whatsapp_webhook(request: Request, db: AsyncSession = Depends(get_db))
                     provider="whatsapp",
                     event_type="whatsapp.message",
                     external_event_id=str(external_id),
-                    payload={**message, "phone_number_id": str(external_ref or "")},
+                    payload={**message, "phone_number_id": str(change_ref or "")},
                     signature_valid=signature_valid,
                 )
                 if event is None or await db.scalar(
@@ -289,6 +410,15 @@ async def whatsapp_webhook(request: Request, db: AsyncSession = Depends(get_db))
                     db.add(record)
                     await db.flush()
                     message_ids.append(str(record.id))
+                    if is_opt_out_message(str(body)):
+                        await record_opt_out(
+                            db,
+                            tenant_id=tenant_id,
+                            phone=phone,
+                            source="whatsapp_inbound_keyword",
+                            notes=str(message.get("id") or ""),
+                        )
+                        opt_outs += 1
                     event.status = "processed"
                     event.processed_at = datetime.now(timezone.utc)
                     event.attempts = 1
@@ -298,25 +428,67 @@ async def whatsapp_webhook(request: Request, db: AsyncSession = Depends(get_db))
                     event.attempts += 1
                     event.last_error = str(exc)[:500]
 
+        if not entry_processed:
+            if tenant_id_hint is not None:
+                tenant_id = tenant_id_hint
+            elif entry_tenant is not None:
+                tenant_id = entry_tenant
+            else:
+                if settings.ENVIRONMENT == "production":
+                    logger.warning(
+                        "integrations.webhook.unmapped_tenant external_ref=%s",
+                        entry_ref,
+                        extra={"correlation_id": get_correlation_id()},
+                    )
+                    raise ForbiddenError("No tenant mapping for webhook")
+                tenant_id = await _default_tenant_id(db)
+            if tenant_id is None:
+                raise ForbiddenError("No tenant mapping for webhook")
+            processed_tenant_ids.add(tenant_id)
+
     await db.commit()
     if message_ids:
+        published_tenant = (
+            str(next(iter(processed_tenant_ids))) if len(processed_tenant_ids) == 1 else None
+        )
         await publish(
             "channel_message.received",
             {
                 "channel": "whatsapp",
                 "count": len(message_ids),
                 "message_ids": message_ids,
-                "tenant_id": str(tenant_id) if tenant_id else None,
+                "tenant_id": published_tenant,
             },
         )
     logger.info(
-        "integrations.webhook.processed created=%s duplicates=%s tenant_id=%s",
+        "integrations.webhook.processed created=%s duplicates=%s statuses=%s tenant_id=%s",
         created,
         duplicates,
+        status_processed,
         tenant_id,
         extra={"correlation_id": get_correlation_id(), "tenant_id": str(tenant_id)},
     )
-    return {"status": "ok", "received": created, "duplicates": duplicates}
+    return {
+        "status": "ok",
+        "received": created,
+        "duplicates": duplicates,
+        "status_processed": status_processed,
+        "template_updates": template_updates,
+        "health_updates": health_updates,
+        "opt_outs": opt_outs,
+    }
+
+
+@router.post("/whatsapp/webhook", tags=["Integrations · WhatsApp"])
+async def whatsapp_webhook(request: Request, db: AsyncSession = Depends(get_db)):
+    return await _whatsapp_webhook(request, db)
+
+
+@router.post("/whatsapp/webhook/{tenant_id}", tags=["Integrations · WhatsApp"])
+async def whatsapp_tenant_webhook(
+    tenant_id: UUID, request: Request, db: AsyncSession = Depends(get_db)
+):
+    return await _whatsapp_webhook(request, db, tenant_id_hint=tenant_id)
 
 
 @router.get("/meta/webhook", response_class=PlainTextResponse, tags=["Integrations · Meta"])
@@ -332,10 +504,53 @@ async def meta_webhook_verify(request: Request):
     return PlainTextResponse("verification failed", status_code=403)
 
 
+@router.get(
+    "/meta/webhook/{tenant_id}",
+    response_class=PlainTextResponse,
+    tags=["Integrations · Meta"],
+)
+async def meta_tenant_webhook_verify(
+    tenant_id: UUID,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+):
+    params = request.query_params
+    verify_token = await resolve_meta_webhook_verify_token(db, tenant_id)
+    if (
+        params.get("hub.mode") == "subscribe"
+        and verify_token
+        and params.get("hub.verify_token") == verify_token
+    ):
+        return PlainTextResponse(params.get("hub.challenge", ""))
+    return PlainTextResponse("verification failed", status_code=403)
+
+
 @router.post("/meta/webhook", tags=["Integrations · Meta"])
 async def meta_social_webhook(request: Request, db: AsyncSession = Depends(get_db)):
+    return await _verify_and_process_meta_webhook(request, db, tenant_id=None)
+
+
+@router.post("/meta/webhook/{tenant_id}", tags=["Integrations · Meta"])
+async def meta_tenant_social_webhook(
+    tenant_id: UUID, request: Request, db: AsyncSession = Depends(get_db)
+):
+    return await _verify_and_process_meta_webhook(request, db, tenant_id=tenant_id)
+
+
+async def _verify_and_process_meta_webhook(
+    request: Request, db: AsyncSession, *, tenant_id: UUID | None
+):
     raw = await request.body()
-    signature_valid = verify_meta_signature(raw, request.headers.get("x-hub-signature-256"))
+    signing_secret = None
+    if tenant_id is not None:
+        signing_secret = await resolve_meta_webhook_app_secret(db, tenant_id)
+        if not signing_secret:
+            raise ForbiddenError("Meta app secret is not configured for this workspace")
+    signature_valid = verify_meta_signature(
+        raw,
+        request.headers.get("x-hub-signature-256"),
+        secret=signing_secret,
+    )
     if not signature_valid:
         raise ForbiddenError("Invalid Meta webhook signature")
     try:
@@ -344,7 +559,14 @@ async def meta_social_webhook(request: Request, db: AsyncSession = Depends(get_d
         raise ForbiddenError("Invalid Meta webhook payload") from exc
     if not isinstance(payload, dict):
         raise ForbiddenError("Invalid Meta webhook payload")
+    return await _process_meta_social_webhook(
+        db, payload, tenant_id_hint=tenant_id
+    )
 
+
+async def _process_meta_social_webhook(
+    db: AsyncSession, payload: dict[str, Any], *, tenant_id_hint: UUID | None = None
+):
     received = 0
     duplicates = 0
     for entry in payload.get("entry", []):
@@ -352,11 +574,14 @@ async def meta_social_webhook(request: Request, db: AsyncSession = Depends(get_d
             continue
         external_account_id = str(entry.get("id") or "")
         channel = "instagram" if payload.get("object") == "instagram" else "facebook"
-        tenant_id = await resolve_tenant_id(db, "meta", external_account_id)
-        if tenant_id is None:
-            if settings.ENVIRONMENT == "production":
-                raise ForbiddenError("No tenant mapping for Meta account")
-            continue
+        if tenant_id_hint is not None:
+            tenant_id = tenant_id_hint
+        else:
+            tenant_id = await resolve_tenant_id(db, "meta", external_account_id)
+            if tenant_id is None:
+                if settings.ENVIRONMENT == "production":
+                    raise ForbiddenError("No tenant mapping for Meta account")
+                continue
         account = await db.scalar(
             select(SocialAccount).where(
                 SocialAccount.tenant_id == tenant_id,
@@ -567,6 +792,8 @@ async def send_channel_message(
         message=payload.message or None,
         module=payload.module,
         related_id=payload.related_id,
+        account_id=payload.account_id,
+        language=payload.language,
     )
     await db.commit()
     await publish("channel_message.queued", {"message_id": str(message.id), "channel": payload.channel})
@@ -670,3 +897,370 @@ async def list_webhook_events(
         "size": size,
         "pages": max(1, math.ceil(total / size)),
     }
+
+
+async def _require_whatsapp_feature(db: AsyncSession, user: User) -> None:
+    from app.modules.integrations.whatsapp_service import ensure_whatsapp_enabled
+
+    await ensure_whatsapp_enabled(db, user.tenant_id)
+
+
+@router.get(
+    "/whatsapp/accounts",
+    response_model=Page[WhatsAppAccountRead],
+    tags=["Integrations · WhatsApp"],
+)
+async def list_whatsapp_accounts(
+    page: int = Query(1, ge=1),
+    size: int = Query(50, ge=1, le=200),
+    user: User = Depends(require_permissions("marketing.whatsapp.account.read")),
+    db: AsyncSession = Depends(get_db),
+):
+    from app.modules.integrations.models import WhatsAppAccount
+    from app.modules.integrations.whatsapp_service import account_view
+
+    stmt = select(WhatsAppAccount).where(WhatsAppAccount.tenant_id == user.tenant_id)
+    count_stmt = select(func.count(WhatsAppAccount.id)).where(
+        WhatsAppAccount.tenant_id == user.tenant_id
+    )
+    total = int((await db.scalar(count_stmt)) or 0)
+    accounts = list(
+        (
+            await db.scalars(
+                stmt.order_by(
+                    WhatsAppAccount.is_default.desc(), WhatsAppAccount.created_at.asc()
+                )
+                .offset((page - 1) * size)
+                .limit(size)
+            )
+        ).all()
+    )
+    return {
+        "items": [account_view(account) for account in accounts],
+        "total": total,
+        "page": page,
+        "size": size,
+        "pages": max(1, math.ceil(total / size)),
+    }
+
+
+@router.post(
+    "/whatsapp/accounts",
+    response_model=WhatsAppAccountRead,
+    status_code=201,
+    tags=["Integrations · WhatsApp"],
+)
+async def connect_whatsapp_account(
+    payload: WhatsAppAccountConnectRequest,
+    request: Request,
+    user: User = Depends(require_permissions("marketing.whatsapp.account.manage")),
+    db: AsyncSession = Depends(get_db),
+):
+    from app.modules.integrations.models import WhatsAppAccount
+    from app.modules.integrations.whatsapp_service import (
+        account_view,
+        ensure_default_account,
+        upsert_connected_account,
+    )
+
+    if user.tenant_id is None:
+        raise ForbiddenError("Tenant context required")
+    await _require_whatsapp_feature(db, user)
+    account = await upsert_connected_account(
+        db,
+        user=user,
+        phone_number_id=payload.phone_number_id.strip(),
+        waba_id=payload.waba_id.strip() if payload.waba_id else None,
+        display_name=(payload.verified_name or payload.display_phone_number or payload.phone_number_id).strip(),
+        display_phone_number=payload.display_phone_number,
+        token=payload.access_token.strip(),
+        expires_at=None,
+        metadata={"connection": "manual"},
+    )
+    if payload.is_default:
+        others = list(
+            (
+                await db.scalars(
+                    select(WhatsAppAccount).where(
+                        WhatsAppAccount.tenant_id == user.tenant_id,
+                        WhatsAppAccount.id != account.id,
+                    )
+                )
+            ).all()
+        )
+        for other in others:
+            other.is_default = False
+        account.is_default = True
+    await ensure_default_account(db, user.tenant_id)
+    await record_audit(
+        db,
+        user=user,
+        action="connect",
+        module="marketing",
+        entity="WhatsAppAccount",
+        entity_id=account.id,
+        changes={"phone_number_id": account.phone_number_id, "waba_id": account.waba_id},
+        request=request,
+    )
+    await db.commit()
+    await db.refresh(account)
+    return account_view(account)
+
+
+@router.post(
+    "/whatsapp/accounts/{account_id}/validate",
+    tags=["Integrations · WhatsApp"],
+)
+async def validate_whatsapp_account_endpoint(
+    account_id: UUID,
+    user: User = Depends(require_permissions("marketing.whatsapp.account.manage")),
+    db: AsyncSession = Depends(get_db),
+):
+    from app.modules.integrations.whatsapp_service import get_account_scoped, validate_account
+
+    await _require_whatsapp_feature(db, user)
+    account = await get_account_scoped(db, user.tenant_id, account_id)
+    try:
+        result = await validate_account(db, account)
+    except RuntimeError as exc:
+        raise ConflictError(f"WhatsApp account validation failed: {exc}") from exc
+    await db.commit()
+    return result
+
+
+@router.post(
+    "/whatsapp/accounts/{account_id}/disconnect",
+    tags=["Integrations · WhatsApp"],
+)
+async def disconnect_whatsapp_account(
+    account_id: UUID,
+    request: Request,
+    user: User = Depends(require_permissions("marketing.whatsapp.account.manage")),
+    db: AsyncSession = Depends(get_db),
+):
+    from app.modules.integrations.models import WhatsAppAccount
+    from app.modules.integrations.whatsapp_service import get_account_scoped
+
+    await _require_whatsapp_feature(db, user)
+    account = await get_account_scoped(db, user.tenant_id, account_id)
+    account.access_token_ciphertext = None
+    account.access_token_nonce = None
+    account.access_token_key_version = None
+    account.token_expires_at = None
+    account.is_active = False
+    account.is_default = False
+    social = await db.scalar(
+        select(SocialAccount).where(
+            SocialAccount.tenant_id == user.tenant_id,
+            SocialAccount.channel == "whatsapp",
+            SocialAccount.external_account_id == account.phone_number_id,
+        )
+    )
+    if social is not None:
+        social.access_token_ciphertext = None
+        social.access_token_nonce = None
+        social.access_token_key_version = None
+        social.token_expires_at = None
+        social.is_active = False
+    binding = await db.scalar(
+        select(ChannelBinding).where(
+            ChannelBinding.tenant_id == user.tenant_id,
+            ChannelBinding.provider == "whatsapp",
+            ChannelBinding.external_ref == account.phone_number_id,
+        )
+    )
+    if binding is not None:
+        binding.is_active = False
+    if account.waba_id:
+        other_account = await db.scalar(
+            select(WhatsAppAccount.id).where(
+                WhatsAppAccount.tenant_id == user.tenant_id,
+                WhatsAppAccount.waba_id == account.waba_id,
+                WhatsAppAccount.id != account.id,
+                WhatsAppAccount.is_active.is_(True),
+            )
+        )
+        if other_account is None:
+            waba_binding = await db.scalar(
+                select(ChannelBinding).where(
+                    ChannelBinding.tenant_id == user.tenant_id,
+                    ChannelBinding.provider == "whatsapp_waba",
+                    ChannelBinding.external_ref == account.waba_id,
+                )
+            )
+            if waba_binding is not None:
+                waba_binding.is_active = False
+    await record_audit(
+        db,
+        user=user,
+        action="disconnect",
+        module="marketing",
+        entity="WhatsAppAccount",
+        entity_id=account.id,
+        changes={"phone_number_id": account.phone_number_id},
+        request=request,
+    )
+    await db.commit()
+    return {"status": "disconnected"}
+
+
+@router.post(
+    "/whatsapp/accounts/{account_id}/sync-templates",
+    tags=["Integrations · WhatsApp"],
+)
+async def sync_whatsapp_account_templates(
+    account_id: UUID,
+    user: User = Depends(require_permissions("marketing.template.sync")),
+    db: AsyncSession = Depends(get_db),
+):
+    from app.modules.integrations.whatsapp_service import (
+        get_account_scoped,
+        sync_templates_from_meta,
+    )
+
+    await _require_whatsapp_feature(db, user)
+    account = await get_account_scoped(db, user.tenant_id, account_id)
+    try:
+        result = await sync_templates_from_meta(db, user, account)
+    except RuntimeError as exc:
+        raise ConflictError(f"Meta template sync failed: {exc}") from exc
+    await db.commit()
+    return result
+
+
+@router.patch(
+    "/whatsapp/accounts/{account_id}",
+    response_model=WhatsAppAccountRead,
+    tags=["Integrations · WhatsApp"],
+)
+async def update_whatsapp_account(
+    account_id: UUID,
+    payload: WhatsAppAccountUpdate,
+    request: Request,
+    user: User = Depends(require_permissions("marketing.whatsapp.account.manage")),
+    db: AsyncSession = Depends(get_db),
+):
+    from app.modules.integrations.models import WhatsAppAccount
+    from app.modules.integrations.whatsapp_service import account_view, ensure_default_account, get_account_scoped
+
+    await _require_whatsapp_feature(db, user)
+    if user.tenant_id is None:
+        raise ForbiddenError("Tenant context required")
+    account = await get_account_scoped(db, user.tenant_id, account_id)
+    fields = payload.model_dump(exclude_unset=True)
+    changes = {}
+    if "waba_id" in fields and fields["waba_id"]:
+        account.waba_id = fields["waba_id"].strip()
+        changes["waba_id"] = account.waba_id
+    if "display_phone_number" in fields:
+        account.display_phone_number = (fields["display_phone_number"] or "").strip() or None
+        changes["display_phone_number"] = account.display_phone_number
+    if "verified_name" in fields:
+        account.verified_name = (fields["verified_name"] or "").strip() or None
+        changes["verified_name"] = account.verified_name
+    if fields.get("access_token"):
+        from app.modules.integrations.whatsapp_service import _put_token
+
+        _put_token(account, fields["access_token"].strip(), account.token_expires_at)
+        changes["token"] = "rotated"
+    if fields.get("is_default"):
+        others = list(
+            (
+                await db.scalars(
+                    select(WhatsAppAccount).where(
+                        WhatsAppAccount.tenant_id == user.tenant_id,
+                        WhatsAppAccount.id != account.id,
+                    )
+                )
+            ).all()
+        )
+        for other in others:
+            other.is_default = False
+        account.is_default = True
+        account.is_active = True
+        changes["is_default"] = True
+    elif fields.get("is_default") is False:
+        account.is_default = False
+        changes["is_default"] = False
+        await ensure_default_account(db, user.tenant_id)
+    await record_audit(
+        db,
+        user=user,
+        action="update",
+        module="marketing",
+        entity="WhatsAppAccount",
+        entity_id=account.id,
+        changes=changes,
+        request=request,
+    )
+    await db.commit()
+    await db.refresh(account)
+    return account_view(account)
+
+
+@router.post(
+    "/whatsapp/accounts/{account_id}/refresh",
+    response_model=WhatsAppAccountRead,
+    tags=["Integrations · WhatsApp"],
+)
+async def refresh_whatsapp_account(
+    account_id: UUID,
+    request: Request,
+    user: User = Depends(require_permissions("marketing.whatsapp.account.manage")),
+    db: AsyncSession = Depends(get_db),
+):
+    from app.modules.integrations.whatsapp_service import account_view, get_account_scoped, refresh_account
+
+    await _require_whatsapp_feature(db, user)
+    account = await get_account_scoped(db, user.tenant_id, account_id)
+    try:
+        await refresh_account(db, account)
+    except RuntimeError as exc:
+        raise ConflictError(f"WhatsApp account refresh failed: {exc}") from exc
+    await record_audit(
+        db,
+        user=user,
+        action="refresh",
+        module="marketing",
+        entity="WhatsAppAccount",
+        entity_id=account.id,
+        changes={"quality_rating": account.quality_rating, "health": (account.provider_metadata or {}).get("health")},
+        request=request,
+    )
+    await db.commit()
+    await db.refresh(account)
+    return account_view(account)
+
+
+@router.post(
+    "/whatsapp/accounts/{account_id}/subscribe",
+    response_model=WhatsAppAccountRead,
+    tags=["Integrations · WhatsApp"],
+)
+async def subscribe_whatsapp_account(
+    account_id: UUID,
+    request: Request,
+    user: User = Depends(require_permissions("marketing.whatsapp.account.manage")),
+    db: AsyncSession = Depends(get_db),
+):
+    from app.modules.integrations.whatsapp_service import account_view, get_account_scoped, subscribe_account_webhook
+
+    await _require_whatsapp_feature(db, user)
+    account = await get_account_scoped(db, user.tenant_id, account_id)
+    try:
+        await subscribe_account_webhook(db, account)
+    except RuntimeError as exc:
+        raise ConflictError(f"WhatsApp webhook subscription failed: {exc}") from exc
+    await record_audit(
+        db,
+        user=user,
+        action="subscribe",
+        module="marketing",
+        entity="WhatsAppAccount",
+        entity_id=account.id,
+        changes={"webhook_subscribed_at": account.webhook_subscribed_at.isoformat() if account.webhook_subscribed_at else None},
+        request=request,
+    )
+    await db.commit()
+    await db.refresh(account)
+    return account_view(account)

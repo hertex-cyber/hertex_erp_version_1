@@ -26,18 +26,20 @@ import {
   Sparkles,
   Target,
   ThumbsUp,
+  Upload,
   Wallet,
   Workflow,
   XCircle,
 } from 'lucide-react'
 import ResourcePage from '../../components/ResourcePage'
+import CsvImportModal from '../../components/CsvImportModal'
 import { RemoteSelect } from '../../components/Form'
 import { Money, Primary, Ref, Status, TypeBadge } from '../../components/cells'
 import { api, apiErrorMessage } from '../../lib/api'
 import { dateLabel, dateTimeLabel, num, pct } from '../../lib/format'
 import { useAuth } from '../../store/auth'
 import { toast } from '../../store/toast'
-import { Avatar, EmptyState, KpiCard, LoadingBlock, Modal, PageHeader, SectionCard, Spinner } from '../../components/ui'
+import { Avatar, Badge, EmptyState, KpiCard, LoadingBlock, Modal, PageHeader, SectionCard, Spinner } from '../../components/ui'
 
 async function postAction(path, successTitle, successMessage, payload = {}) {
   try {
@@ -90,36 +92,61 @@ export function CompaniesPage() {
 }
 
 export function ContactsPage() {
+  const can = useAuth((state) => state.can)
+  const [importOpen, setImportOpen] = useState(false)
+  const [refreshKey, setRefreshKey] = useState(0)
   return (
-    <ResourcePage
-      eyebrow="Relationships"
-      title="Contacts"
-      description="The people behind every account, with channel preferences and notes."
-      endpoint="/crm/contacts"
-      permission="crm.contact"
-      createLabel="New contact"
-      searchPlaceholder="Search contacts…"
-      emptyIcon={ContactIcon}
-      emptyTitle="No contacts yet"
-      columns={[
-        { key: 'first_name', label: 'Contact', render: (row) => <Primary title={`${row.first_name} ${row.last_name ?? ''}`.trim()} subtitle={row.title || '—'} /> },
-        { key: 'company_id', label: 'Company', render: (row) => <Ref lookup="companies" id={row.company_id} /> },
-        { key: 'email', label: 'Email' },
-        { key: 'phone', label: 'Phone' },
-        { key: 'whatsapp_opt_in', label: 'WhatsApp', render: (row) => <Status value={row.whatsapp_opt_in ? 'active' : 'inactive'} /> },
-        { key: 'created_at', label: 'Added', render: (row) => dateLabel(row.created_at) },
-      ]}
-      fields={[
-        { name: 'company_id', label: 'Company', type: 'reference', lookup: 'companies' },
-        { name: 'first_name', label: 'First name', required: true },
-        { name: 'last_name', label: 'Last name' },
-        { name: 'title', label: 'Job title' },
-        { name: 'email', label: 'Email', type: 'email' },
-        { name: 'phone', label: 'Phone' },
-        { name: 'whatsapp_opt_in', label: 'WhatsApp opt-in', type: 'checkbox', help: 'Contact has consented to WhatsApp messages.' },
-        { name: 'notes', label: 'Notes', type: 'textarea', colSpan: 2 },
-      ]}
-    />
+    <>
+      <ResourcePage
+        key={refreshKey}
+        eyebrow="Relationships"
+        title="Contacts"
+        description="The people behind every account, with channel preferences and notes."
+        endpoint="/crm/contacts"
+        permission="crm.contact"
+        createLabel="New contact"
+        searchPlaceholder="Search contacts…"
+        emptyIcon={ContactIcon}
+        emptyTitle="No contacts yet"
+        headerActions={
+          can('crm.import.create') ? (
+            <button type="button" className="btn-secondary" onClick={() => setImportOpen(true)}>
+              <Upload size={15} /> Import CSV
+            </button>
+          ) : null
+        }
+        columns={[
+          { key: 'first_name', label: 'Contact', render: (row) => <Primary title={`${row.first_name} ${row.last_name ?? ''}`.trim()} subtitle={row.title || '—'} /> },
+          { key: 'company_id', label: 'Company', render: (row) => <Ref lookup="companies" id={row.company_id} /> },
+          { key: 'email', label: 'Email' },
+          { key: 'phone', label: 'Phone' },
+          { key: 'whatsapp_opt_in', label: 'WhatsApp', render: (row) => <Status value={row.whatsapp_opt_in ? 'active' : 'inactive'} /> },
+          { key: 'created_at', label: 'Added', render: (row) => dateLabel(row.created_at) },
+        ]}
+        fields={[
+          { name: 'company_id', label: 'Company', type: 'reference', lookup: 'companies' },
+          { name: 'first_name', label: 'First name', required: true },
+          { name: 'last_name', label: 'Last name' },
+          { name: 'title', label: 'Job title' },
+          { name: 'email', label: 'Email', type: 'email' },
+          { name: 'phone', label: 'Phone' },
+          { name: 'whatsapp_opt_in', label: 'WhatsApp opt-in', type: 'checkbox', help: 'Contact has consented to WhatsApp messages.' },
+          { name: 'notes', label: 'Notes', type: 'textarea', colSpan: 2 },
+        ]}
+      />
+      <CsvImportModal
+        open={importOpen}
+        onClose={() => setImportOpen(false)}
+        title="Import contacts from CSV"
+        description="Upload a CSV file or paste rows to create contacts in bulk. Existing contacts are matched by email or phone and skipped."
+        columnsHelp="Supported columns: first_name, last_name, full_name or name, email, phone, title, company (matched to an existing company), company_id, whatsapp_opt_in, owner_id, notes."
+        sampleCsv={'first_name,last_name,email,phone,title,company,whatsapp_opt_in,notes\nNeha,Shah,neha@auroraboutique.in,+919845011223,Buyer,Aurora Boutique Pvt Ltd,true,Imported from expo\nRohit,Verma,rohit@example.com,+919900112233,Sales Manager,Threadline,false,Follow up next week'}
+        previewRequest={async (rows, filename) => (await api.post('/crm/intake/contacts/preview', { filename, rows })).data}
+        commitRequest={async (rows, filename) => (await api.post('/crm/intake/contacts/import', { filename, rows })).data}
+        successMessage={(result) => `${result.created_count ?? 0} contact(s) imported, ${result.duplicate_count ?? 0} duplicate(s) skipped, ${result.invalid_count ?? 0} invalid.`}
+        onImported={() => setRefreshKey((key) => key + 1)}
+      />
+    </>
   )
 }
 
@@ -131,6 +158,8 @@ export function LeadsPage() {
   const [scoreLead, setScoreLead] = useState(null)
   const [scoreData, setScoreData] = useState(null)
   const [scoreLoading, setScoreLoading] = useState(false)
+  const [importOpen, setImportOpen] = useState(false)
+  const [refreshKey, setRefreshKey] = useState(0)
 
   const openScore = async (row) => {
     setScoreLead(row)
@@ -149,6 +178,7 @@ export function LeadsPage() {
   return (
     <>
       <ResourcePage
+        key={refreshKey}
         eyebrow="Relationships"
         title="Leads"
         description="Capture intent early, score it, and keep the next follow-up visible."
@@ -158,6 +188,13 @@ export function LeadsPage() {
         searchPlaceholder="Search leads, companies…"
         emptyIcon={Target}
         emptyTitle="No leads captured"
+        headerActions={
+          can('crm.import.create') ? (
+            <button type="button" className="btn-secondary" onClick={() => setImportOpen(true)}>
+              <Upload size={15} /> Import CSV
+            </button>
+          ) : null
+        }
         filters={[
           { name: 'status', label: 'All statuses', options: LEAD_STATUSES },
           { name: 'source', label: 'All sources', options: LEAD_SOURCES },
@@ -268,6 +305,18 @@ export function LeadsPage() {
           <p className="py-6 text-sm text-muted">No explanation available.</p>
         )}
       </Modal>
+      <CsvImportModal
+        open={importOpen}
+        onClose={() => setImportOpen(false)}
+        title="Import leads from CSV"
+        description="Upload a CSV file or paste rows to create leads in bulk. Duplicate leads are detected by email, phone or external reference and skipped."
+        columnsHelp="Supported columns: name, company_name, email, phone, source, estimated_value, whatsapp_opt_in, notes, utm_source, utm_medium, utm_campaign, external_ref."
+        sampleCsv={'name,company_name,email,phone,source,estimated_value,whatsapp_opt_in,notes\nAarav Mehta,Threadline,aarav@threadline.in,+919876543210,referral,85000,true,Interested in festive collection\nSara Khan,Dapper Studio,sara@dapperstudio.in,+919812345678,website,42000,false,Requested a callback'}
+        previewRequest={async (rows, filename) => (await api.post('/crm/intake/import/preview', { filename, rows, idempotency_key: crypto.randomUUID() })).data}
+        commitRequest={async (rows, filename, preview) => (await api.post('/crm/intake/import/commit', { batch_id: preview.batch_id })).data}
+        successMessage={(result) => `${result.committed_count ?? 0} lead(s) imported.`}
+        onImported={() => setRefreshKey((key) => key + 1)}
+      />
     </>
   )
 }
@@ -1049,6 +1098,39 @@ export function SocialAccountsPage() {
   const [loading, setLoading] = useState(true)
   const [connecting, setConnecting] = useState(false)
   const [error, setError] = useState('')
+  const [metaConfig, setMetaConfig] = useState(null)
+  const [metaSaving, setMetaSaving] = useState(false)
+  const [metaTesting, setMetaTesting] = useState(false)
+  const [metaError, setMetaError] = useState('')
+  const [metaNotice, setMetaNotice] = useState('')
+  const [metaForm, setMetaForm] = useState({
+    appId: '',
+    appSecret: '',
+    redirectUri: '',
+    configId: '',
+    webhookVerifyToken: '',
+  })
+
+  async function loadMetaConfig() {
+    setMetaError('')
+    try {
+      const { data } = await api.get('/integrations/social/meta/config')
+      setMetaConfig(data)
+    } catch (requestError) {
+      setMetaError(apiErrorMessage(requestError, 'Could not load Meta app configuration.'))
+    }
+  }
+
+  useEffect(() => {
+    if (!metaConfig) return
+    setMetaForm({
+      appId: metaConfig.app_id || '',
+      appSecret: '',
+      redirectUri: metaConfig.redirect_uri || metaConfig.suggested_redirect_uri || '',
+      configId: metaConfig.config_id || '',
+      webhookVerifyToken: '',
+    })
+  }, [metaConfig])
 
   const refresh = async () => {
     setLoading(true)
@@ -1065,6 +1147,7 @@ export function SocialAccountsPage() {
 
   useEffect(() => {
     refresh()
+    loadMetaConfig()
     const params = new URLSearchParams(window.location.search)
     const status = params.get('connection')
     if (status) {
@@ -1110,6 +1193,45 @@ export function SocialAccountsPage() {
     }
   }
 
+  const saveMetaConfig = async (event) => {
+    event.preventDefault()
+    setMetaSaving(true)
+    setMetaError('')
+    setMetaNotice('')
+    try {
+      const payload = {
+        app_id: metaForm.appId.trim(),
+        redirect_uri: metaForm.redirectUri.trim(),
+        config_id: metaForm.configId.trim(),
+      }
+      if (metaForm.appSecret.trim()) payload.app_secret = metaForm.appSecret.trim()
+      if (metaForm.webhookVerifyToken.trim()) payload.webhook_verify_token = metaForm.webhookVerifyToken.trim()
+      const { data } = await api.put('/integrations/social/meta/config', payload)
+      setMetaConfig(data)
+      setMetaNotice('Meta app credentials saved for this workspace.')
+      toast.success('Meta app configured', 'Customer-owned Meta app credentials are encrypted and active.')
+    } catch (requestError) {
+      setMetaError(apiErrorMessage(requestError, 'Could not save Meta app configuration.'))
+    } finally {
+      setMetaSaving(false)
+    }
+  }
+
+  const testMetaConfig = async () => {
+    setMetaTesting(true)
+    setMetaError('')
+    setMetaNotice('')
+    try {
+      await api.post('/integrations/social/meta/config/validate', {})
+      setMetaNotice('Meta app credentials were accepted by Meta.')
+      toast.success('Meta app verified', 'Meta accepted the configured app credentials.')
+    } catch (requestError) {
+      setMetaError(apiErrorMessage(requestError, 'Meta app credentials could not be verified.'))
+    } finally {
+      setMetaTesting(false)
+    }
+  }
+
   const disconnect = async (account) => {
     try {
       await api.post(`/integrations/social/meta/accounts/${account.id}/disconnect`)
@@ -1140,6 +1262,108 @@ export function SocialAccountsPage() {
           </>
         }
       />
+      {can('crm.socialaccount.create') && (
+        <SectionCard
+          title="Meta app configuration"
+          description="Save this workspace's own Meta app so OAuth, webhook verification and connected assets stay isolated to this workspace."
+          bodyClassName="p-5"
+        >
+          {metaError && <p role="alert" className="mb-3 text-sm text-rose-600">{metaError}</p>}
+          {metaNotice && <p role="status" className="mb-3 text-xs font-semibold text-emerald-700">{metaNotice}</p>}
+          {metaConfig && (
+            <>
+              <div className="mb-4 flex flex-wrap items-center gap-2 text-xs">
+                <Badge tone={metaConfig.oauth_ready ? 'positive' : 'warning'}>
+                  {metaConfig.oauth_ready ? 'OAuth ready' : 'OAuth incomplete'}
+                </Badge>
+                <Badge tone={metaConfig.webhook_ready ? 'positive' : 'warning'}>
+                  {metaConfig.webhook_ready ? 'Webhook ready' : 'Webhook incomplete'}
+                </Badge>
+                <span className="text-muted">
+                  Source: {metaConfig.source === 'tenant' ? 'Workspace app' : 'Not configured'}
+                </span>
+              </div>
+              <div className="mb-4 grid gap-3 rounded-xl bg-surface-2 p-3 text-xs">
+                <div>
+                  <p className="font-semibold text-ink">OAuth redirect URI</p>
+                  <code className="mt-1 block break-all rounded bg-white/60 p-2 text-[11px] text-ink-soft">{metaConfig.oauth_callback_url}</code>
+                </div>
+                <div>
+                  <p className="font-semibold text-ink">Webhook callback URL</p>
+                  <code className="mt-1 block break-all rounded bg-white/60 p-2 text-[11px] text-ink-soft">{metaConfig.webhook_url}</code>
+                </div>
+              </div>
+            </>
+          )}
+          <form className="grid gap-3 sm:grid-cols-2" onSubmit={saveMetaConfig}>
+            <label className="text-xs font-semibold text-ink-soft">
+              Meta app ID
+              <input
+                className="input mt-1"
+                required
+                autoComplete="off"
+                value={metaForm.appId}
+                onChange={(event) => setMetaForm((current) => ({ ...current, appId: event.target.value }))}
+              />
+            </label>
+            <label className="text-xs font-semibold text-ink-soft">
+              Meta app secret
+              <input
+                className="input mt-1"
+                type="password"
+                autoComplete="new-password"
+                required={!metaConfig?.app_secret_configured || metaConfig?.source !== 'tenant'}
+                placeholder={metaConfig?.app_secret_configured ? `Saved: ${metaConfig.app_secret_mask}` : 'Required for workspace app'}
+                value={metaForm.appSecret}
+                onChange={(event) => setMetaForm((current) => ({ ...current, appSecret: event.target.value }))}
+              />
+            </label>
+            <label className="text-xs font-semibold text-ink-soft">
+              OAuth redirect URI
+              <input
+                className="input mt-1"
+                required
+                type="url"
+                value={metaForm.redirectUri}
+                onChange={(event) => setMetaForm((current) => ({ ...current, redirectUri: event.target.value }))}
+              />
+            </label>
+            <label className="text-xs font-semibold text-ink-soft">
+              Facebook Login config ID
+              <input
+                className="input mt-1"
+                required
+                autoComplete="off"
+                value={metaForm.configId}
+                onChange={(event) => setMetaForm((current) => ({ ...current, configId: event.target.value }))}
+              />
+            </label>
+            <label className="text-xs font-semibold text-ink-soft sm:col-span-2">
+              Webhook verify token
+              <input
+                className="input mt-1"
+                type="password"
+                autoComplete="new-password"
+                required={!metaConfig?.webhook_verify_token_configured || metaConfig?.source !== 'tenant'}
+                placeholder={metaConfig?.webhook_verify_token_configured ? `Saved: ${metaConfig.webhook_verify_token_mask}` : 'Required for workspace webhook'}
+                value={metaForm.webhookVerifyToken}
+                onChange={(event) => setMetaForm((current) => ({ ...current, webhookVerifyToken: event.target.value }))}
+              />
+            </label>
+            <div className="flex flex-wrap items-center gap-2 sm:col-span-2">
+              <button type="submit" className="btn-primary" disabled={metaSaving}>
+                {metaSaving ? <Spinner className="h-4 w-4" /> : null}
+                Save Meta app
+              </button>
+              <button type="button" className="btn-secondary" disabled={!metaConfig?.oauth_ready || metaTesting} onClick={() => void testMetaConfig()}>
+                {metaTesting ? <Spinner className="h-4 w-4" /> : null}
+                Test Meta app
+              </button>
+              <span className="text-xs text-muted">Secrets are write-only and encrypted. Copy both callback URLs into the matching Meta app settings.</span>
+            </div>
+          </form>
+        </SectionCard>
+      )}
       {error ? (
         <div className="card p-6 text-sm font-semibold text-rose-600">{error}</div>
       ) : loading ? (

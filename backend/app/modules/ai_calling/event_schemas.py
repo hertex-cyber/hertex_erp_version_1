@@ -43,6 +43,20 @@ class CrmIntegrationHealthRead(BaseModel):
     checked_at: datetime
 
 
+class CrmIntegrationSettingsRead(BaseModel):
+    enabled: bool = False
+    auto_dial_enabled: bool = False
+    agent_id: Optional[UUID] = None
+
+
+class CrmIntegrationSettingsUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: Optional[bool] = None
+    auto_dial_enabled: Optional[bool] = None
+    agent_id: Optional[UUID] = None
+
+
 class CrmLeadEventIngestRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

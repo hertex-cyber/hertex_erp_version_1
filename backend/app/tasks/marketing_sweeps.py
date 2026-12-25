@@ -4,11 +4,12 @@ import asyncio
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.modules.marketing.service import process_due_campaigns
+from app.modules.marketing.service import launch_due_campaigns, process_due_campaigns
 from app.tasks.settings_sweeps import TaskSessionLocal
 
 
 async def _dispatch(db: AsyncSession) -> dict:
+    await launch_due_campaigns(db)
     return await process_due_campaigns(db)
 
 
