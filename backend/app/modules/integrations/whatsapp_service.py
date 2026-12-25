@@ -17,7 +17,7 @@ from app.core.exceptions import ConflictError, ForbiddenError, NotFoundError, Va
 from app.modules.crm.models import SocialAccount
 from app.modules.identity.models import User
 from app.modules.integrations.adapters import DeliveryResult, WhatsAppCloudAdapter
-from app.modules.integrations.models import ChannelMessage, WhatsAppAccount
+from app.modules.integrations.models import ChannelBinding, ChannelMessage, WhatsAppAccount
 
 logger = logging.getLogger("hertex.whatsapp")
 
@@ -119,6 +119,41 @@ async def resolve_account(
     )
 
 
+async def _upsert_whatsapp_binding(
+    db: AsyncSession,
+    *,
+    tenant_id: UUID,
+    user_id: UUID,
+    provider: str,
+    external_ref: str,
+    label: str,
+    metadata: dict[str, Any],
+) -> None:
+    binding = await db.scalar(
+        select(ChannelBinding).where(
+            ChannelBinding.provider == provider,
+            ChannelBinding.external_ref == external_ref,
+        )
+    )
+    if binding is not None and binding.tenant_id != tenant_id:
+        raise ConflictError("This WhatsApp account is already connected to another workspace")
+    if binding is None:
+        db.add(
+            ChannelBinding(
+                tenant_id=tenant_id,
+                created_by_id=user_id,
+                provider=provider,
+                external_ref=external_ref,
+                label=label,
+                metadata_json=metadata,
+            )
+        )
+    else:
+        binding.label = label
+        binding.metadata_json = metadata
+        binding.is_active = True
+
+
 async def upsert_connected_account(
     db: AsyncSession,
     *,
@@ -133,6 +168,15 @@ async def upsert_connected_account(
 ) -> WhatsAppAccount:
     if user.tenant_id is None:
         raise ValidationError("A tenant is required to connect WhatsApp")
+    other_account = await db.scalar(
+        select(WhatsAppAccount.id).where(
+            WhatsAppAccount.tenant_id != user.tenant_id,
+            WhatsAppAccount.phone_number_id == phone_number_id,
+            WhatsAppAccount.is_active.is_(True),
+        )
+    )
+    if other_account is not None:
+        raise ConflictError("This WhatsApp account is already connected to another workspace")
     account = await db.scalar(
         select(WhatsAppAccount).where(
             WhatsAppAccount.tenant_id == user.tenant_id,
@@ -158,6 +202,25 @@ async def upsert_connected_account(
     account.is_default = bool(account.is_default)
     _put_token(account, token, expires_at)
     await db.flush()
+    await _upsert_whatsapp_binding(
+        db,
+        tenant_id=user.tenant_id,
+        user_id=user.id,
+        provider="whatsapp",
+        external_ref=phone_number_id,
+        label=display_name,
+        metadata={"channel": "whatsapp", "waba_id": waba_id},
+    )
+    if waba_id:
+        await _upsert_whatsapp_binding(
+            db,
+            tenant_id=user.tenant_id,
+            user_id=user.id,
+            provider="whatsapp_waba",
+            external_ref=waba_id,
+            label=display_name,
+            metadata={"channel": "whatsapp", "phone_number_id": phone_number_id},
+        )
     return account
 
 

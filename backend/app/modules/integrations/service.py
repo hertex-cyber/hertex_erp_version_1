@@ -55,7 +55,27 @@ async def resolve_tenant_id(
             ChannelBinding.is_active.is_(True),
         )
     )
-    return binding.tenant_id if binding else None
+    if binding is not None:
+        return binding.tenant_id
+    if provider in {"whatsapp", "whatsapp_waba"}:
+        column = (
+            WhatsAppAccount.phone_number_id
+            if provider == "whatsapp"
+            else WhatsAppAccount.waba_id
+        )
+        tenants = set(
+            (
+                await db.scalars(
+                    select(WhatsAppAccount.tenant_id).where(
+                        column == external_ref,
+                        WhatsAppAccount.is_active.is_(True),
+                    )
+                )
+            ).all()
+        )
+        if len(tenants) == 1:
+            return next(iter(tenants))
+    return None
 
 
 async def record_webhook_event(

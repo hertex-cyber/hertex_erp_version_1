@@ -167,36 +167,55 @@ async def _whatsapp_webhook(
     opt_outs = 0
     message_ids: list[str] = []
     tenant_id: Optional[UUID] = tenant_id_hint
+    processed_tenant_ids: set[UUID] = set()
 
     for entry in payload.get("entry", []):
         if not isinstance(entry, dict):
             continue
-        external_ref = (
+        entry_ref = (
             (entry.get("metadata") or {}).get("phone_number_id") or entry.get("id")
         )
-        if tenant_id_hint is not None:
-            tenant_id = tenant_id_hint
-        else:
-            resolved_tenant = await resolve_tenant_id(db, "whatsapp", external_ref) or (
-                await resolve_tenant_id(db, "meta", external_ref)
+        entry_tenant = tenant_id_hint
+        if entry_tenant is None:
+            entry_tenant = (
+                await resolve_tenant_id(db, "whatsapp", entry_ref)
+                or await resolve_tenant_id(db, "whatsapp_waba", entry_ref)
+                or await resolve_tenant_id(db, "meta", entry_ref)
             )
-            if resolved_tenant is None:
-                if settings.ENVIRONMENT == "production":
-                    logger.warning(
-                        "integrations.webhook.unmapped_tenant external_ref=%s",
-                        external_ref,
-                        extra={"correlation_id": get_correlation_id()},
-                    )
-                    raise ForbiddenError("No tenant mapping for webhook")
-                resolved_tenant = await _default_tenant_id(db)
-            tenant_id = resolved_tenant
-        if tenant_id is None:
-            raise ForbiddenError("No tenant mapping for webhook")
-        for change in entry.get("changes", []):
+        entry_processed = False
+        for change in entry.get("changes") or []:
             if not isinstance(change, dict):
                 continue
             value = change.get("value", {}) or {}
             field_name = str(change.get("field") or "")
+            value_metadata = value.get("metadata") if isinstance(value.get("metadata"), dict) else {}
+            change_ref = (
+                value_metadata.get("phone_number_id")
+                or value.get("phone_number_id")
+                or entry_ref
+            )
+            if tenant_id_hint is not None:
+                tenant_id = tenant_id_hint
+            else:
+                resolved_tenant = await resolve_tenant_id(db, "whatsapp", change_ref)
+                if resolved_tenant is None and change_ref != entry_ref:
+                    resolved_tenant = await resolve_tenant_id(db, "meta", change_ref)
+                if resolved_tenant is None:
+                    resolved_tenant = entry_tenant
+                if resolved_tenant is None:
+                    if settings.ENVIRONMENT == "production":
+                        logger.warning(
+                            "integrations.webhook.unmapped_tenant external_ref=%s",
+                            change_ref or entry_ref,
+                            extra={"correlation_id": get_correlation_id()},
+                        )
+                        raise ForbiddenError("No tenant mapping for webhook")
+                    resolved_tenant = await _default_tenant_id(db)
+                tenant_id = resolved_tenant
+            if tenant_id is None:
+                raise ForbiddenError("No tenant mapping for webhook")
+            processed_tenant_ids.add(tenant_id)
+            entry_processed = True
 
             if (
                 ("quality" in field_name or "account" in field_name or "capability" in field_name)
@@ -205,7 +224,7 @@ async def _whatsapp_webhook(
                 result = await process_account_health_update(
                     db,
                     tenant_id,
-                    str(value.get("phone_number_id") or external_ref or ""),
+                    str(value.get("phone_number_id") or change_ref or entry_ref or ""),
                     {**value, "field": field_name},
                 )
                 if result.get("status") == "updated":
@@ -253,7 +272,7 @@ async def _whatsapp_webhook(
                         select(SocialAccount).where(
                             SocialAccount.tenant_id == tenant_id,
                             SocialAccount.channel == "facebook",
-                            SocialAccount.external_account_id == str(external_ref or ""),
+                            SocialAccount.external_account_id == str(entry_ref or ""),
                             SocialAccount.is_active.is_(True),
                         )
                     )
@@ -319,7 +338,7 @@ async def _whatsapp_webhook(
                     provider="whatsapp",
                     event_type="whatsapp.message",
                     external_event_id=str(external_id),
-                    payload={**message, "phone_number_id": str(external_ref or "")},
+                    payload={**message, "phone_number_id": str(change_ref or "")},
                     signature_valid=signature_valid,
                 )
                 if event is None or await db.scalar(
@@ -383,15 +402,36 @@ async def _whatsapp_webhook(
                     event.attempts += 1
                     event.last_error = str(exc)[:500]
 
+        if not entry_processed:
+            if tenant_id_hint is not None:
+                tenant_id = tenant_id_hint
+            elif entry_tenant is not None:
+                tenant_id = entry_tenant
+            else:
+                if settings.ENVIRONMENT == "production":
+                    logger.warning(
+                        "integrations.webhook.unmapped_tenant external_ref=%s",
+                        entry_ref,
+                        extra={"correlation_id": get_correlation_id()},
+                    )
+                    raise ForbiddenError("No tenant mapping for webhook")
+                tenant_id = await _default_tenant_id(db)
+            if tenant_id is None:
+                raise ForbiddenError("No tenant mapping for webhook")
+            processed_tenant_ids.add(tenant_id)
+
     await db.commit()
     if message_ids:
+        published_tenant = (
+            str(next(iter(processed_tenant_ids))) if len(processed_tenant_ids) == 1 else None
+        )
         await publish(
             "channel_message.received",
             {
                 "channel": "whatsapp",
                 "count": len(message_ids),
                 "message_ids": message_ids,
-                "tenant_id": str(tenant_id) if tenant_id else None,
+                "tenant_id": published_tenant,
             },
         )
     logger.info(
@@ -1004,6 +1044,25 @@ async def disconnect_whatsapp_account(
     )
     if binding is not None:
         binding.is_active = False
+    if account.waba_id:
+        other_account = await db.scalar(
+            select(WhatsAppAccount.id).where(
+                WhatsAppAccount.tenant_id == user.tenant_id,
+                WhatsAppAccount.waba_id == account.waba_id,
+                WhatsAppAccount.id != account.id,
+                WhatsAppAccount.is_active.is_(True),
+            )
+        )
+        if other_account is None:
+            waba_binding = await db.scalar(
+                select(ChannelBinding).where(
+                    ChannelBinding.tenant_id == user.tenant_id,
+                    ChannelBinding.provider == "whatsapp_waba",
+                    ChannelBinding.external_ref == account.waba_id,
+                )
+            )
+            if waba_binding is not None:
+                waba_binding.is_active = False
     await record_audit(
         db,
         user=user,

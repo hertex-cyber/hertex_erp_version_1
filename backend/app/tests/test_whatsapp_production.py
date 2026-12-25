@@ -136,6 +136,125 @@ async def test_marketing_worker_is_registered_and_dispatches_both_sweeps(monkeyp
 
 
 @pytest.mark.asyncio
+async def test_whatsapp_manual_account_bindings_prevent_cross_tenant_connect_and_resolve_webhook(
+    client, auth, monkeypatch
+):
+    import hashlib
+    import hmac
+    import json
+
+    from sqlalchemy import select
+
+    from app.core.config import settings
+    from app.db.session import AsyncSessionLocal
+    from app.modules.integrations.models import WhatsAppAccount
+    from app.modules.integrations.service import resolve_tenant_id
+
+    marker = uuid4().hex[:10]
+    phone_number_id = f"pn-prod-{marker}"
+    waba_id = f"waba-prod-{marker}"
+    connected = await client.post(
+        "/api/v1/integrations/whatsapp/accounts",
+        headers=auth,
+        json={
+            "phone_number_id": phone_number_id,
+            "waba_id": waba_id,
+            "display_phone_number": "+91 90000 00003",
+            "verified_name": f"Production {marker[:4]}",
+            "access_token": "EAAG-production-binding-token",
+            "is_default": True,
+        },
+    )
+    assert connected.status_code == 201, connected.text
+    account_id = connected.json()["id"]
+
+    async with AsyncSessionLocal() as db:
+        account_row = await db.scalar(
+            select(WhatsAppAccount).where(WhatsAppAccount.phone_number_id == phone_number_id)
+        )
+        assert account_row is not None
+        tenant_id = account_row.tenant_id
+        assert await resolve_tenant_id(db, "whatsapp", phone_number_id) == tenant_id
+        assert await resolve_tenant_id(db, "whatsapp_waba", waba_id) == tenant_id
+
+    registered = await client.post(
+        "/api/v1/auth/register",
+        json={
+            "email": f"binding-other-{marker}@example.com",
+            "password": "Quartz!Maple#R8v",
+            "full_name": "Other Binding User",
+            "tenant_name": f"Other Binding Tenant {marker}",
+        },
+    )
+    assert registered.status_code == 201, registered.text
+    other = {"Authorization": f"Bearer {registered.json()['access_token']}"}
+    duplicate = await client.post(
+        "/api/v1/integrations/whatsapp/accounts",
+        headers=other,
+        json={
+            "phone_number_id": phone_number_id,
+            "waba_id": waba_id,
+            "display_phone_number": "+91 90000 00003",
+            "verified_name": "Cross Tenant Attempt",
+            "access_token": "EAAG-other-tenant-secret",
+            "is_default": True,
+        },
+    )
+    assert duplicate.status_code == 409, duplicate.text
+
+    phone = f"9197{uuid4().int % 10**8:08d}"
+    lead = await client.post(
+        "/api/v1/crm/leads",
+        headers=auth,
+        json={"name": f"Production Webhook Lead {marker}", "phone": phone, "whatsapp_opt_in": True},
+    )
+    assert lead.status_code == 201, lead.text
+    payload = {
+        "entry": [
+            {
+                "id": waba_id,
+                "changes": [
+                    {
+                        "field": "messages",
+                        "value": {
+                            "messaging_product": "whatsapp",
+                            "metadata": {"phone_number_id": phone_number_id},
+                            "contacts": [{"profile": {"name": "Production Lead"}}],
+                            "messages": [
+                                {
+                                    "id": f"wamid.prod.{marker}",
+                                    "from": phone,
+                                    "type": "text",
+                                    "text": {"body": "STOP"},
+                                    "timestamp": "1766700000",
+                                }
+                            ],
+                        },
+                    }
+                ],
+            }
+        ]
+    }
+    raw = json.dumps(payload).encode()
+    signature = "sha256=" + hmac.new(b"pytest-secret", raw, hashlib.sha256).hexdigest()
+    monkeypatch.setattr(settings, "META_APP_SECRET", "pytest-secret")
+    monkeypatch.setattr(settings, "ENVIRONMENT", "production")
+    response = await client.post(
+        "/api/v1/integrations/whatsapp/webhook",
+        content=raw,
+        headers={"X-Hub-Signature-256": signature, "Content-Type": "application/json"},
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["received"] == 1
+    assert response.json()["opt_outs"] == 1
+    disconnected = await client.post(
+        f"/api/v1/integrations/whatsapp/accounts/{account_id}/disconnect",
+        headers=auth,
+    )
+    assert disconnected.status_code == 200, disconnected.text
+
+
+@pytest.mark.asyncio
 async def test_whatsapp_webhooks_reject_missing_invalid_and_unconfigured_secrets(client):
     raw = b'{"entry": []}'
     missing = await client.post(
@@ -207,3 +326,8 @@ async def test_whatsapp_accounts_are_tenant_isolated_and_token_is_write_only(cli
     ):
         denied = await client.post(path, headers=other)
         assert denied.status_code in {403, 404}, (path, denied.status_code, denied.text)
+    disconnected = await client.post(
+        f"/api/v1/integrations/whatsapp/accounts/{account['id']}/disconnect",
+        headers=auth,
+    )
+    assert disconnected.status_code == 200, disconnected.text
