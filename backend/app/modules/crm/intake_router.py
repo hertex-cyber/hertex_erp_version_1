@@ -7,9 +7,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.audit import record_audit
 from app.core.crud import coerce_identifier
 from app.core.deps import require_permissions
-from app.core.exceptions import NotFoundError
+from app.core.exceptions import ConflictError, NotFoundError
 from app.core.schemas import Page
 from app.db.session import get_db
+from app.modules.crm.contact_intake import import_contacts, preview_contacts
+from app.modules.crm.duplicates import find_matching_contact
 from app.modules.crm.intake import (
     commit_import,
     intake_lead,
@@ -24,6 +26,9 @@ from app.modules.crm.models import (
     LeadTouchpoint,
 )
 from app.modules.crm.schemas import (
+    ContactImportPreviewResponse,
+    ContactImportRequest,
+    ContactImportResponse,
     IntakeFormCreate,
     IntakeFormRead,
     IntakeFormUpdate,
@@ -53,6 +58,15 @@ async def create_lead_intake(
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
 ):
     tenant_id = require_tenant(user)
+    if payload.email or payload.phone:
+        matched_contact, matched_by = await find_matching_contact(
+            db, tenant_id, email=payload.email, phone=payload.phone
+        )
+        if matched_contact is not None:
+            label = f"{matched_contact.first_name} {matched_contact.last_name or ''}".strip()
+            raise ConflictError(
+                f"Duplicate lead: matches existing contact {label} ({matched_contact.id}) by {matched_by}"
+            )
     intake_payload = LeadIntakeRequest(
         version="1.0",
         provider="manual",
@@ -402,6 +416,8 @@ async def preview_lead_import(
                 "normalized": row.get("normalized") or {},
                 "errors": row.get("errors") or [],
                 "duplicate_lead_id": row.get("duplicate_lead_id"),
+                "duplicate_contact_id": row.get("duplicate_contact_id"),
+                "duplicate_entity": row.get("duplicate_entity"),
                 "duplicate_reason": row.get("duplicate_reason"),
             }
             for row in preview_rows
@@ -430,6 +446,41 @@ async def commit_lead_import(
         "status": batch.status,
         "committed_count": batch.committed_count,
     }
+
+
+@router.post(
+    "/intake/contacts/preview",
+    response_model=ContactImportPreviewResponse,
+    status_code=201,
+    tags=["CRM · Intake"],
+)
+async def preview_contact_import(
+    payload: ContactImportRequest,
+    user: User = Depends(require_permissions("crm.import.create")),
+    db: AsyncSession = Depends(get_db),
+):
+    return await preview_contacts(db, require_tenant(user), payload.rows)
+
+
+@router.post(
+    "/intake/contacts/import",
+    response_model=ContactImportResponse,
+    tags=["CRM · Intake"],
+)
+async def commit_contact_import(
+    payload: ContactImportRequest,
+    request: Request,
+    user: User = Depends(require_permissions("crm.import.create")),
+    db: AsyncSession = Depends(get_db),
+):
+    return await import_contacts(
+        db,
+        require_tenant(user),
+        user,
+        rows=payload.rows,
+        filename=payload.filename,
+        request=request,
+    )
 
 
 @router.get(

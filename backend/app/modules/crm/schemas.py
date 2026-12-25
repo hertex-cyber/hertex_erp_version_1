@@ -1203,6 +1203,8 @@ class LeadImportPreviewRow(ORMModel):
     normalized: dict[str, Any] = Field(default_factory=dict)
     errors: list[str] = Field(default_factory=list)
     duplicate_lead_id: Optional[UUID] = None
+    duplicate_contact_id: Optional[UUID] = None
+    duplicate_entity: Optional[str] = None
     duplicate_reason: Optional[str] = None
 
 
@@ -1224,6 +1226,38 @@ class LeadImportCommitResponse(ORMModel):
     batch_id: UUID
     status: str
     committed_count: int
+
+
+class ContactImportRequest(ORMModel):
+    filename: Optional[str] = None
+    rows: list[dict[str, Any]] = Field(min_length=1, max_length=5000)
+
+
+class ContactImportRow(ORMModel):
+    row_number: int
+    status: str
+    normalized: dict[str, Any] = Field(default_factory=dict)
+    errors: list[str] = Field(default_factory=list)
+    duplicate_contact_id: Optional[UUID] = None
+    duplicate_lead_id: Optional[UUID] = None
+    duplicate_entity: Optional[str] = None
+    duplicate_reason: Optional[str] = None
+
+
+class ContactImportPreviewResponse(ORMModel):
+    row_count: int
+    valid_count: int
+    duplicate_count: int
+    invalid_count: int
+    rows: list[ContactImportRow]
+
+
+class ContactImportResponse(ORMModel):
+    row_count: int
+    created_count: int
+    duplicate_count: int
+    invalid_count: int
+    rows: list[ContactImportRow]
 
 
 class RoutingPoolBase(ORMModel):

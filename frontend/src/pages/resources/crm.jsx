@@ -26,11 +26,13 @@ import {
   Sparkles,
   Target,
   ThumbsUp,
+  Upload,
   Wallet,
   Workflow,
   XCircle,
 } from 'lucide-react'
 import ResourcePage from '../../components/ResourcePage'
+import CsvImportModal from '../../components/CsvImportModal'
 import { RemoteSelect } from '../../components/Form'
 import { Money, Primary, Ref, Status, TypeBadge } from '../../components/cells'
 import { api, apiErrorMessage } from '../../lib/api'
@@ -90,36 +92,61 @@ export function CompaniesPage() {
 }
 
 export function ContactsPage() {
+  const can = useAuth((state) => state.can)
+  const [importOpen, setImportOpen] = useState(false)
+  const [refreshKey, setRefreshKey] = useState(0)
   return (
-    <ResourcePage
-      eyebrow="Relationships"
-      title="Contacts"
-      description="The people behind every account, with channel preferences and notes."
-      endpoint="/crm/contacts"
-      permission="crm.contact"
-      createLabel="New contact"
-      searchPlaceholder="Search contacts…"
-      emptyIcon={ContactIcon}
-      emptyTitle="No contacts yet"
-      columns={[
-        { key: 'first_name', label: 'Contact', render: (row) => <Primary title={`${row.first_name} ${row.last_name ?? ''}`.trim()} subtitle={row.title || '—'} /> },
-        { key: 'company_id', label: 'Company', render: (row) => <Ref lookup="companies" id={row.company_id} /> },
-        { key: 'email', label: 'Email' },
-        { key: 'phone', label: 'Phone' },
-        { key: 'whatsapp_opt_in', label: 'WhatsApp', render: (row) => <Status value={row.whatsapp_opt_in ? 'active' : 'inactive'} /> },
-        { key: 'created_at', label: 'Added', render: (row) => dateLabel(row.created_at) },
-      ]}
-      fields={[
-        { name: 'company_id', label: 'Company', type: 'reference', lookup: 'companies' },
-        { name: 'first_name', label: 'First name', required: true },
-        { name: 'last_name', label: 'Last name' },
-        { name: 'title', label: 'Job title' },
-        { name: 'email', label: 'Email', type: 'email' },
-        { name: 'phone', label: 'Phone' },
-        { name: 'whatsapp_opt_in', label: 'WhatsApp opt-in', type: 'checkbox', help: 'Contact has consented to WhatsApp messages.' },
-        { name: 'notes', label: 'Notes', type: 'textarea', colSpan: 2 },
-      ]}
-    />
+    <>
+      <ResourcePage
+        key={refreshKey}
+        eyebrow="Relationships"
+        title="Contacts"
+        description="The people behind every account, with channel preferences and notes."
+        endpoint="/crm/contacts"
+        permission="crm.contact"
+        createLabel="New contact"
+        searchPlaceholder="Search contacts…"
+        emptyIcon={ContactIcon}
+        emptyTitle="No contacts yet"
+        headerActions={
+          can('crm.import.create') ? (
+            <button type="button" className="btn-secondary" onClick={() => setImportOpen(true)}>
+              <Upload size={15} /> Import CSV
+            </button>
+          ) : null
+        }
+        columns={[
+          { key: 'first_name', label: 'Contact', render: (row) => <Primary title={`${row.first_name} ${row.last_name ?? ''}`.trim()} subtitle={row.title || '—'} /> },
+          { key: 'company_id', label: 'Company', render: (row) => <Ref lookup="companies" id={row.company_id} /> },
+          { key: 'email', label: 'Email' },
+          { key: 'phone', label: 'Phone' },
+          { key: 'whatsapp_opt_in', label: 'WhatsApp', render: (row) => <Status value={row.whatsapp_opt_in ? 'active' : 'inactive'} /> },
+          { key: 'created_at', label: 'Added', render: (row) => dateLabel(row.created_at) },
+        ]}
+        fields={[
+          { name: 'company_id', label: 'Company', type: 'reference', lookup: 'companies' },
+          { name: 'first_name', label: 'First name', required: true },
+          { name: 'last_name', label: 'Last name' },
+          { name: 'title', label: 'Job title' },
+          { name: 'email', label: 'Email', type: 'email' },
+          { name: 'phone', label: 'Phone' },
+          { name: 'whatsapp_opt_in', label: 'WhatsApp opt-in', type: 'checkbox', help: 'Contact has consented to WhatsApp messages.' },
+          { name: 'notes', label: 'Notes', type: 'textarea', colSpan: 2 },
+        ]}
+      />
+      <CsvImportModal
+        open={importOpen}
+        onClose={() => setImportOpen(false)}
+        title="Import contacts from CSV"
+        description="Upload a CSV file or paste rows to create contacts in bulk. Existing contacts are matched by email or phone and skipped."
+        columnsHelp="Supported columns: first_name, last_name, full_name or name, email, phone, title, company (matched to an existing company), company_id, whatsapp_opt_in, owner_id, notes."
+        sampleCsv={'first_name,last_name,email,phone,title,company,whatsapp_opt_in,notes\nNeha,Shah,neha@auroraboutique.in,+919845011223,Buyer,Aurora Boutique Pvt Ltd,true,Imported from expo\nRohit,Verma,rohit@example.com,+919900112233,Sales Manager,Threadline,false,Follow up next week'}
+        previewRequest={async (rows, filename) => (await api.post('/crm/intake/contacts/preview', { filename, rows })).data}
+        commitRequest={async (rows, filename) => (await api.post('/crm/intake/contacts/import', { filename, rows })).data}
+        successMessage={(result) => `${result.created_count ?? 0} contact(s) imported, ${result.duplicate_count ?? 0} duplicate(s) skipped, ${result.invalid_count ?? 0} invalid.`}
+        onImported={() => setRefreshKey((key) => key + 1)}
+      />
+    </>
   )
 }
 
@@ -131,6 +158,8 @@ export function LeadsPage() {
   const [scoreLead, setScoreLead] = useState(null)
   const [scoreData, setScoreData] = useState(null)
   const [scoreLoading, setScoreLoading] = useState(false)
+  const [importOpen, setImportOpen] = useState(false)
+  const [refreshKey, setRefreshKey] = useState(0)
 
   const openScore = async (row) => {
     setScoreLead(row)
@@ -149,6 +178,7 @@ export function LeadsPage() {
   return (
     <>
       <ResourcePage
+        key={refreshKey}
         eyebrow="Relationships"
         title="Leads"
         description="Capture intent early, score it, and keep the next follow-up visible."
@@ -158,6 +188,13 @@ export function LeadsPage() {
         searchPlaceholder="Search leads, companies…"
         emptyIcon={Target}
         emptyTitle="No leads captured"
+        headerActions={
+          can('crm.import.create') ? (
+            <button type="button" className="btn-secondary" onClick={() => setImportOpen(true)}>
+              <Upload size={15} /> Import CSV
+            </button>
+          ) : null
+        }
         filters={[
           { name: 'status', label: 'All statuses', options: LEAD_STATUSES },
           { name: 'source', label: 'All sources', options: LEAD_SOURCES },
@@ -268,6 +305,18 @@ export function LeadsPage() {
           <p className="py-6 text-sm text-muted">No explanation available.</p>
         )}
       </Modal>
+      <CsvImportModal
+        open={importOpen}
+        onClose={() => setImportOpen(false)}
+        title="Import leads from CSV"
+        description="Upload a CSV file or paste rows to create leads in bulk. Duplicate leads are detected by email, phone or external reference and skipped."
+        columnsHelp="Supported columns: name, company_name, email, phone, source, estimated_value, whatsapp_opt_in, notes, utm_source, utm_medium, utm_campaign, external_ref."
+        sampleCsv={'name,company_name,email,phone,source,estimated_value,whatsapp_opt_in,notes\nAarav Mehta,Threadline,aarav@threadline.in,+919876543210,referral,85000,true,Interested in festive collection\nSara Khan,Dapper Studio,sara@dapperstudio.in,+919812345678,website,42000,false,Requested a callback'}
+        previewRequest={async (rows, filename) => (await api.post('/crm/intake/import/preview', { filename, rows, idempotency_key: crypto.randomUUID() })).data}
+        commitRequest={async (rows, filename, preview) => (await api.post('/crm/intake/import/commit', { batch_id: preview.batch_id })).data}
+        successMessage={(result) => `${result.committed_count ?? 0} lead(s) imported.`}
+        onImported={() => setRefreshKey((key) => key + 1)}
+      />
     </>
   )
 }

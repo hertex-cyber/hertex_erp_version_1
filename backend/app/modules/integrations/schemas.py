@@ -29,6 +29,8 @@ class SendMessageRequest(ORMModel):
     template: Optional[str] = None
     module: Optional[str] = None
     related_id: Optional[UUID] = None
+    account_id: Optional[UUID] = None
+    language: Optional[str] = None
 
 
 class SendMessageResponse(ORMModel):
@@ -102,3 +104,48 @@ class MetaAppConfigValidationRead(ORMModel):
     status: Literal["valid"] = "valid"
     app_id: str
     source: Literal["tenant", "none"]
+
+
+class WhatsAppAccountConnectRequest(ORMModel):
+    phone_number_id: str = Field(min_length=3, max_length=160)
+    waba_id: Optional[str] = Field(default=None, max_length=160)
+    access_token: str = Field(min_length=10, max_length=4096)
+    display_phone_number: Optional[str] = Field(default=None, max_length=40)
+    verified_name: Optional[str] = Field(default=None, max_length=200)
+    is_default: bool = False
+
+
+class WhatsAppAccountUpdate(ORMModel):
+    waba_id: Optional[str] = Field(default=None, max_length=160)
+    display_phone_number: Optional[str] = Field(default=None, max_length=40)
+    verified_name: Optional[str] = Field(default=None, max_length=200)
+    is_default: Optional[bool] = None
+    access_token: Optional[str] = Field(default=None, min_length=10, max_length=4096)
+
+
+class WhatsAppAccountRead(ORMModel):
+    id: UUID
+    tenant_id: UUID
+    phone_number_id: str
+    waba_id: Optional[str] = None
+    display_name: Optional[str] = None
+    verified_name: Optional[str] = None
+    display_phone_number: Optional[str] = None
+    quality_rating: Optional[str] = None
+    messaging_limit_tier: Optional[str] = None
+    is_default: bool = False
+    connected: bool = False
+    token_configured: bool = False
+    token_expires_at: Optional[datetime] = None
+    webhook_subscribed_at: Optional[datetime] = None
+    last_synced_at: Optional[datetime] = None
+    is_active: bool = False
+    provider_metadata: dict[str, Any] = Field(default_factory=dict)
+    created_at: datetime
+
+
+class WhatsAppTemplateSyncResponse(ORMModel):
+    account_id: UUID
+    remote_count: int = 0
+    created: int = 0
+    updated: int = 0

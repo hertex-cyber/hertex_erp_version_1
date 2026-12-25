@@ -16,7 +16,8 @@ from app.core.crypto import SecretDecryptionError, decrypt
 from app.core.exceptions import ForbiddenError
 from app.modules.crm.models import SocialAccount
 from app.modules.integrations.adapters import DeliveryResult, WhatsAppCloudAdapter
-from app.modules.integrations.models import ChannelBinding, ChannelMessage, WebhookEvent
+from app.modules.integrations.whatsapp_service import account_token, resolve_account
+from app.modules.integrations.models import ChannelBinding, ChannelMessage, WhatsAppAccount, WebhookEvent
 
 logger = logging.getLogger("hertex.engage_bridge")
 
@@ -110,7 +111,7 @@ async def record_webhook_event(
 
 
 async def _whatsapp_consent(
-    db: AsyncSession, tenant_id: UUID | None, to: str
+    db: AsyncSession, tenant_id: UUID | None, to: str, *, template_mode: bool = False
 ) -> bool:
     from app.modules.crm.models import ConsentRecord, Contact, Engagement, Lead
 
@@ -145,11 +146,33 @@ async def _whatsapp_consent(
     if consent is not None and consent.status in {"opted_out", "revoked"}:
         return False
     now = datetime.now(timezone.utc)
+    captured_at = consent.captured_at or consent.created_at if consent is not None else None
+    if captured_at is not None and captured_at.tzinfo is None:
+        captured_at = captured_at.replace(tzinfo=timezone.utc)
     if consent is not None and consent.status == "opted_in":
-        captured_at = consent.captured_at or consent.created_at
+        if template_mode:
+            expiry_days = 365
+            if tenant_id is not None:
+                try:
+                    from app.modules.settings.service import settings_service
+
+                    expiry_days = int(
+                        await settings_service.resolve(
+                            db,
+                            tenant_id=tenant_id,
+                            key="marketing.whatsapp.consent_expiry_days",
+                            default=365,
+                        )
+                        or 0
+                    )
+                except Exception:
+                    expiry_days = 365
+            if expiry_days <= 0 or captured_at is None:
+                return True
+            if now - captured_at <= timedelta(days=expiry_days):
+                return True
+            return False
         if captured_at is not None:
-            if captured_at.tzinfo is None:
-                captured_at = captured_at.replace(tzinfo=timezone.utc)
             if now - captured_at <= timedelta(hours=24):
                 return True
     window = now - timedelta(hours=24)
@@ -177,16 +200,31 @@ async def send_message(
     module: str | None = None,
     related_id: UUID | None = None,
     payload: dict[str, Any] | None = None,
+    account_id: UUID | None = None,
+    language: str | None = None,
+    components: list[dict[str, Any]] | None = None,
+    template_parameters: list[Any] | None = None,
 ) -> ChannelMessage:
     consent: Optional[bool] = None
     if channel == "whatsapp":
-        consent = await _whatsapp_consent(db, tenant_id, to)
+        consent = await _whatsapp_consent(
+            db, tenant_id, to, template_mode=bool(template)
+        )
         if not consent:
             raise ForbiddenError(
                 "Recipient has not opted in to WhatsApp messages", code="CONSENT_REQUIRED"
             )
 
-    data = {"body": body, "template": template, **(payload or {})}
+    data = {
+        "body": body,
+        "template": template,
+        "language": language or "en",
+        **(payload or {}),
+    }
+    if components is not None:
+        data["template_components"] = components
+    if template_parameters is not None:
+        data["template_parameters"] = template_parameters
     if consent is not None:
         data["consent"] = "opted_in" if consent else "unknown"
     message = ChannelMessage(
@@ -203,8 +241,25 @@ async def send_message(
     await db.flush()
 
     if channel == "whatsapp":
-        connected_account = None
+        tenant_account: WhatsAppAccount | None = None
         if tenant_id is not None:
+            tenant_account = await resolve_account(db, tenant_id, account_id)
+        connected_account = None
+        token = None
+        phone_number_id = None
+        if tenant_account is not None:
+            token = account_token(tenant_account)
+            if not token:
+                raise ForbiddenError("WhatsApp account is not connected")
+            if (
+                tenant_account.token_expires_at
+                and tenant_account.token_expires_at <= datetime.now(timezone.utc)
+            ):
+                raise ForbiddenError("WhatsApp connection expired; reconnect the account")
+            phone_number_id = tenant_account.phone_number_id
+            data["whatsapp_account_id"] = str(tenant_account.id)
+            data["waba_id"] = tenant_account.waba_id
+        elif tenant_id is not None and account_id is None:
             connected_account = await db.scalar(
                 select(SocialAccount)
                 .where(
@@ -215,35 +270,48 @@ async def send_message(
                 )
                 .order_by(SocialAccount.created_at.asc())
             )
-        token = None
-        phone_number_id = None
-        if connected_account is not None:
-            try:
-                token = decrypt(
-                    connected_account.access_token_ciphertext or b"",
-                    connected_account.access_token_nonce or b"",
-                    connected_account.access_token_key_version or 0,
-                )
-            except SecretDecryptionError as exc:
-                raise ForbiddenError("WhatsApp connection is unreadable; reconnect the account") from exc
-            if connected_account.token_expires_at and connected_account.token_expires_at <= datetime.now(timezone.utc):
-                raise ForbiddenError("WhatsApp connection expired; reconnect the account")
-            phone_number_id = connected_account.external_account_id
+            if connected_account is not None:
+                try:
+                    token = decrypt(
+                        connected_account.access_token_ciphertext or b"",
+                        connected_account.access_token_nonce or b"",
+                        connected_account.access_token_key_version or 0,
+                    )
+                except SecretDecryptionError as exc:
+                    raise ForbiddenError(
+                        "WhatsApp connection is unreadable; reconnect the account"
+                    ) from exc
+                if connected_account.token_expires_at and connected_account.token_expires_at <= datetime.now(timezone.utc):
+                    raise ForbiddenError("WhatsApp connection expired; reconnect the account")
+                phone_number_id = connected_account.external_account_id
         if phone_number_id:
             data["phone_number_id"] = phone_number_id
-        result: DeliveryResult = await WhatsAppCloudAdapter(
+        adapter = WhatsAppCloudAdapter(
             token=token,
             phone_number_id=phone_number_id,
-        ).send(
-            to=to, body=body, template=template
         )
+        if template:
+            result: DeliveryResult = await adapter.send_template(
+                to=to,
+                name=template,
+                language=language or "en",
+                components=components,
+            )
+        else:
+            result = await adapter.send(to=to, body=body, template=None)
         message.status = result.status
         message.external_id = result.external_id
         if result.status == "sent":
             message.sent_at = datetime.now(timezone.utc)
         message.payload = {
             **data,
-            "delivery": {"status": result.status, "detail": result.detail},
+            "delivery": {
+                "status": result.status,
+                "detail": result.detail,
+                "error_code": result.error_code,
+                "retryable": result.retryable,
+                "retry_after_seconds": result.retry_after_seconds,
+            },
         }
         await db.flush()
 

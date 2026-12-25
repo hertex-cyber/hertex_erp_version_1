@@ -29,6 +29,7 @@ from app.modules.integrations.meta_credentials import (
     validate_meta_config,
 )
 from app.modules.integrations.models import ChannelBinding
+from app.modules.integrations.whatsapp_service import ensure_default_account, upsert_connected_account
 from app.modules.integrations.schemas import (
     MetaAppConfigRead,
     MetaAppConfigUpsert,
@@ -158,6 +159,21 @@ async def _upsert_account(
     account.display_name = display_name
     account.provider_metadata = metadata or {}
     _put_token(account, token, expires_at)
+
+    if channel == "whatsapp":
+        await upsert_connected_account(
+            db,
+            user=user,
+            phone_number_id=external_id,
+            waba_id=(metadata or {}).get("waba_id"),
+            display_name=display_name,
+            display_phone_number=(metadata or {}).get("display_phone_number"),
+            token=token,
+            expires_at=expires_at,
+            metadata=metadata or {},
+        )
+        if user.tenant_id:
+            await ensure_default_account(db, user.tenant_id)
 
     provider = "whatsapp" if channel == "whatsapp" else "meta"
     binding = await db.scalar(

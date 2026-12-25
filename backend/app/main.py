@@ -3,6 +3,8 @@ import logging
 from contextlib import asynccontextmanager, suppress
 
 from fastapi import FastAPI
+from fastapi.responses import JSONResponse
+from sqlalchemy import text
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 
@@ -101,6 +103,46 @@ def create_app() -> FastAPI:
             "environment": settings.ENVIRONMENT,
             "build": "schema-sync-5",
         }
+
+    @app.get("/health/ready", tags=["System"])
+    async def readiness():
+        checks = {"database": "ok", "redis": "unavailable"}
+        status_code = 200
+        try:
+            async with engine.connect() as conn:
+                await conn.execute(text("SELECT 1"))
+        except Exception:
+            logger.exception("health.readiness.database_failed")
+            checks["database"] = "error"
+            status_code = 503
+        try:
+            from redis.asyncio import from_url as redis_from_url
+
+            redis_client = redis_from_url(
+                settings.REDIS_URL, socket_connect_timeout=1, socket_timeout=1
+            )
+            try:
+                await redis_client.ping()
+                checks["redis"] = "ok"
+            finally:
+                await redis_client.aclose()
+        except Exception:
+            logger.warning("health.readiness.redis_unavailable")
+            if settings.READINESS_REQUIRE_REDIS:
+                checks["redis"] = "error"
+                status_code = 503
+            else:
+                checks["redis"] = "unavailable"
+        return JSONResponse(
+            status_code=status_code,
+            content={
+                "status": "ok" if status_code == 200 else "unavailable",
+                "service": settings.PROJECT_NAME,
+                "version": settings.VERSION,
+                "environment": settings.ENVIRONMENT,
+                "checks": checks,
+            },
+        )
 
     @app.get("/", include_in_schema=False)
     async def root() -> dict[str, str]:

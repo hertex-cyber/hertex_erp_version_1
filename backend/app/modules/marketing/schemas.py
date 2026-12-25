@@ -21,6 +21,9 @@ class CampaignBase(ORMModel):
     segment_id: Optional[UUID] = None
     template_id: Optional[UUID] = None
     template_version_id: Optional[UUID] = None
+    whatsapp_account_id: Optional[UUID] = None
+    scheduled_at: Optional[datetime] = None
+    timezone: Optional[str] = Field(default=None, max_length=64)
     batch_size: int = Field(default=100, ge=1, le=10000)
     rate_limit_per_minute: int = Field(default=60, ge=1, le=1000000)
     max_attempts: int = Field(default=3, ge=1, le=20)
@@ -46,6 +49,9 @@ class CampaignUpdate(ORMModel):
     segment_id: Optional[UUID] = None
     template_id: Optional[UUID] = None
     template_version_id: Optional[UUID] = None
+    whatsapp_account_id: Optional[UUID] = None
+    scheduled_at: Optional[datetime] = None
+    timezone: Optional[str] = Field(default=None, max_length=64)
     batch_size: Optional[int] = Field(default=None, ge=1, le=10000)
     rate_limit_per_minute: Optional[int] = Field(default=None, ge=1, le=1000000)
     max_attempts: Optional[int] = Field(default=None, ge=1, le=20)
@@ -69,6 +75,9 @@ class CampaignRead(ORMModel):
     segment_id: Optional[UUID] = None
     template_id: Optional[UUID] = None
     template_version_id: Optional[UUID] = None
+    whatsapp_account_id: Optional[UUID] = None
+    scheduled_at: Optional[datetime] = None
+    timezone: Optional[str] = None
     segment_version: Optional[int] = None
     segment_snapshot: dict[str, Any] = Field(default_factory=dict)
     template_snapshot: dict[str, Any] = Field(default_factory=dict)
@@ -161,6 +170,9 @@ class CampaignSendBase(ORMModel):
     campaign_id: UUID
     segment_id: Optional[UUID] = None
     template_version_id: Optional[UUID] = None
+    whatsapp_account_id: Optional[UUID] = None
+    provider_phone_number_id: Optional[str] = None
+    template_language: Optional[str] = None
     channel: str = "whatsapp"
     status: str = "scheduled"
     scheduled_at: Optional[datetime] = None
@@ -184,6 +196,9 @@ class CampaignSendRead(ORMModel):
     campaign_id: UUID
     segment_id: Optional[UUID] = None
     template_version_id: Optional[UUID] = None
+    whatsapp_account_id: Optional[UUID] = None
+    provider_phone_number_id: Optional[str] = None
+    template_language: Optional[str] = None
     channel: str
     status: str
     scheduled_at: Optional[datetime] = None
@@ -240,6 +255,11 @@ class CampaignRecipientRead(ORMModel):
     max_attempts: int
     next_attempt_at: Optional[datetime] = None
     provider_message_id: Optional[str] = None
+    provider_status: Optional[str] = None
+    provider_error_code: Optional[str] = None
+    provider_error_title: Optional[str] = None
+    provider_error_detail: Optional[str] = None
+    template_parameters: list[Any] = Field(default_factory=list)
     channel_message_id: Optional[UUID] = None
     rendered_subject: Optional[str] = None
     rendered_body: Optional[str] = None
@@ -290,6 +310,9 @@ class MarketingTemplateCreate(ORMModel):
     subject: Optional[str] = None
     body: str = Field(min_length=1)
     provider_template_name: Optional[str] = None
+    provider_category: str = "marketing"
+    provider_components: Optional[list[dict[str, Any]]] = None
+    parameter_mapping: Optional[dict[str, Any]] = None
 
 
 class MarketingTemplateUpdate(ORMModel):
@@ -300,6 +323,9 @@ class MarketingTemplateUpdate(ORMModel):
     subject: Optional[str] = None
     body: Optional[str] = None
     provider_template_name: Optional[str] = None
+    provider_category: Optional[str] = None
+    provider_components: Optional[list[dict[str, Any]]] = None
+    parameter_mapping: Optional[dict[str, Any]] = None
     is_active: Optional[bool] = None
 
 
@@ -308,6 +334,9 @@ class MarketingTemplateVersionCreate(ORMModel):
     subject: Optional[str] = None
     body: str = Field(min_length=1)
     provider_template_name: Optional[str] = None
+    provider_category: Optional[str] = None
+    provider_components: Optional[list[dict[str, Any]]] = None
+    parameter_mapping: Optional[dict[str, Any]] = None
 
 
 class MarketingTemplateVersionRead(ORMModel):
@@ -321,6 +350,13 @@ class MarketingTemplateVersionRead(ORMModel):
     status: str
     provider_status: str
     provider_template_name: Optional[str] = None
+    provider_template_id: Optional[str] = None
+    provider_category: str = "marketing"
+    provider_components: list[Any] = Field(default_factory=list)
+    parameter_mapping: dict[str, Any] = Field(default_factory=dict)
+    provider_payload: dict[str, Any] = Field(default_factory=dict)
+    provider_rejected_reason: Optional[str] = None
+    provider_synced_at: Optional[datetime] = None
     approval_note: Optional[str] = None
     submitted_at: Optional[datetime] = None
     approved_at: Optional[datetime] = None
@@ -430,3 +466,9 @@ class MarketingConversionRead(ORMModel):
     duplicate: bool = False
     conversion_reference: Optional[str] = None
     conversion_value: Optional[Decimal] = None
+
+
+class CampaignTestSendRequest(ORMModel):
+    recipient_type: str = "lead"
+    recipient_id: UUID
+    variables: dict[str, Any] = Field(default_factory=dict)

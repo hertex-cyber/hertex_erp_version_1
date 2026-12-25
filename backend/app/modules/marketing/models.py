@@ -50,6 +50,16 @@ class Campaign(TenantBaseModel):
         ForeignKey("marketing_template_versions.id", ondelete="SET NULL"),
         nullable=True,
     )
+    whatsapp_account_id: Mapped[Optional[UUID]] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey("integration_whatsapp_accounts.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    scheduled_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True, index=True
+    )
+    timezone: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
     segment_version: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     segment_snapshot: Mapped[dict[str, Any]] = mapped_column(
         JSON, default=dict, server_default=text("'{}'"), nullable=False
@@ -145,6 +155,21 @@ class MarketingTemplateVersion(TenantBaseModel):
         String(30), default="pending", server_default=text("'pending'"), nullable=False
     )
     provider_template_name: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
+    provider_template_id: Mapped[Optional[str]] = mapped_column(String(160), nullable=True, index=True)
+    provider_category: Mapped[str] = mapped_column(
+        String(40), default="marketing", server_default=text("'marketing'"), nullable=False
+    )
+    provider_components: Mapped[list[Any]] = mapped_column(
+        JSON, default=list, server_default=text("'[]'"), nullable=False
+    )
+    parameter_mapping: Mapped[dict[str, Any]] = mapped_column(
+        JSON, default=dict, server_default=text("'{}'"), nullable=False
+    )
+    provider_payload: Mapped[dict[str, Any]] = mapped_column(
+        JSON, default=dict, server_default=text("'{}'"), nullable=False
+    )
+    provider_rejected_reason: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    provider_synced_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     approval_note: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     submitted_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     approved_by_id: Mapped[Optional[UUID]] = mapped_column(
@@ -168,6 +193,14 @@ class CampaignSend(TenantBaseModel):
         ForeignKey("marketing_template_versions.id", ondelete="SET NULL"),
         nullable=True,
     )
+    whatsapp_account_id: Mapped[Optional[UUID]] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey("integration_whatsapp_accounts.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    provider_phone_number_id: Mapped[Optional[str]] = mapped_column(String(160), nullable=True)
+    template_language: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
     channel: Mapped[str] = mapped_column(String(40), default="whatsapp")
     status: Mapped[str] = mapped_column(String(30), default="scheduled", index=True)
     scheduled_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -262,6 +295,13 @@ class CampaignRecipient(TenantBaseModel):
     lock_owner: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
     provider_message_id: Mapped[Optional[str]] = mapped_column(
         String(160), nullable=True, index=True
+    )
+    provider_status: Mapped[Optional[str]] = mapped_column(String(40), nullable=True)
+    provider_error_code: Mapped[Optional[str]] = mapped_column(String(80), nullable=True)
+    provider_error_title: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    provider_error_detail: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    template_parameters: Mapped[list[Any]] = mapped_column(
+        JSON, default=list, server_default=text("'[]'"), nullable=False
     )
     channel_message_id: Mapped[Optional[UUID]] = mapped_column(
         PGUUID(as_uuid=True),

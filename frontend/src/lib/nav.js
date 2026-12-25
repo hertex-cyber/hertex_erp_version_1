@@ -387,6 +387,7 @@ const RAW_NAV_GROUPS = [
       { label: 'Campaigns', to: '/marketing/campaigns', icon: Megaphone, permission: 'marketing.campaign.read' },
       { label: 'Segments', to: '/marketing/segments', icon: Users, permission: 'marketing.segment.read' },
       { label: 'Campaign sends', to: '/marketing/sends', icon: Send, permission: 'marketing.campaignsend.read' },
+      { label: 'WhatsApp automation', to: '/marketing/whatsapp', icon: MessageSquare, permission: 'marketing.whatsapp.account.read', feature: 'features.module.marketing.whatsapp.enabled' },
     ],
   },
   {

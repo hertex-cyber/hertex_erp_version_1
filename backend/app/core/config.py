@@ -28,6 +28,7 @@ class Settings(BaseSettings):
     COOKIE_SAME_SITE: str = "none"
 
     REDIS_URL: str = "redis://localhost:6379/0"
+    READINESS_REQUIRE_REDIS: bool = True
 
     ANTHROPIC_API_KEY: str | None = None
     ANTHROPIC_MODEL: str = "claude-sonnet-4-20250514"
@@ -36,6 +37,9 @@ class Settings(BaseSettings):
     WHATSAPP_VERIFY_TOKEN: str | None = None
     WHATSAPP_API_BASE: str = "https://graph.facebook.com"
     WHATSAPP_API_VERSION: str = "v23.0"
+    WHATSAPP_DEFAULT_COUNTRY_CODE: str = "91"
+    WHATSAPP_SIMULATED: bool = False
+    WHATSAPP_TEMPLATE_APPROVAL_REQUIRED: bool = True
     META_APP_ID: str | None = None
     META_APP_SECRET: str | None = None
     META_OAUTH_REDIRECT_URI: str | None = None

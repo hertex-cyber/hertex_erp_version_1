@@ -1,4 +1,5 @@
 import math
+import re
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Request
@@ -13,6 +14,7 @@ from app.core.exceptions import ConflictError, ValidationError
 from app.core.schemas import Page
 from app.db.session import get_db
 from app.modules.identity.models import User
+from app.modules.integrations.whatsapp_service import sync_templates_from_meta, resolve_account as resolve_whatsapp_account
 from app.modules.marketing.models import (
     Campaign,
     CampaignRecipient,
@@ -24,6 +26,7 @@ from app.modules.marketing.models import (
 )
 from app.modules.marketing.schemas import (
     CampaignCreate,
+    CampaignTestSendRequest,
     CampaignLaunchResponse,
     CampaignPreviewRead,
     CampaignProcessResponse,
@@ -61,6 +64,7 @@ from app.modules.marketing.service import (
     approve_template_version,
     campaign_approve,
     campaign_launch,
+    campaign_test_send,
     campaign_pause,
     campaign_report,
     campaign_resume,
@@ -70,6 +74,7 @@ from app.modules.marketing.service import (
     get_campaign_scoped,
     get_segment_scoped,
     get_template_scoped,
+    get_template_version_scoped,
     normalize_suppression_data,
     preview_campaign,
     preview_segment,
@@ -614,14 +619,50 @@ async def update_template_endpoint(
             provider_status="pending",
             provider_template_name=fields.get("provider_template_name")
             or (latest.provider_template_name if latest else None),
+            provider_category=fields.get("provider_category")
+            or (latest.provider_category if latest else "marketing"),
+            provider_components=fields.get("provider_components")
+            or ([] if latest is None else latest.provider_components),
+            parameter_mapping=fields.get("parameter_mapping")
+            or ({} if latest is None else latest.parameter_mapping),
         )
+        if channel == "whatsapp":
+            from app.modules.integrations.whatsapp_service import compile_template_version
+
+            new_version.provider_components, new_version.parameter_mapping = compile_template_version(
+                template, new_version
+            )
         db.add(new_version)
         template.channel = channel
         template.language = language
         template.current_version = version_number
         template.status = "draft"
-    elif fields.get("provider_template_name") and latest is not None:
-        latest.provider_template_name = fields["provider_template_name"]
+    elif latest is not None and (
+        fields.get("provider_template_name")
+        or fields.get("provider_category")
+        or fields.get("provider_components")
+        or fields.get("parameter_mapping")
+    ):
+        if fields.get("provider_template_name"):
+            latest.provider_template_name = fields["provider_template_name"]
+        if fields.get("provider_category"):
+            latest.provider_category = fields["provider_category"]
+        if fields.get("provider_components") is not None:
+            latest.provider_components = fields["provider_components"]
+        if fields.get("parameter_mapping") is not None:
+            mapping = fields["parameter_mapping"] or {}
+            latest.parameter_mapping = mapping
+            body_mapping = list(mapping.get("body") or [])
+            if body_mapping and latest.body:
+                latest.body = re.sub(
+                    r"\{\{\s*param_(\d+)\s*\}\}",
+                    lambda match: (
+                        "{{" + body_mapping[int(match.group(1)) - 1] + "}}"
+                        if 1 <= int(match.group(1)) <= len(body_mapping)
+                        else match.group(0)
+                    ),
+                    latest.body,
+                )
     try:
         await db.commit()
     except IntegrityError as exc:
@@ -735,6 +776,79 @@ async def reject_template_version_endpoint(
     await db.commit()
     await db.refresh(version)
     return version
+
+
+@router.post(
+    "/templates/{template_id}/versions/{version_id}/sync",
+    response_model=MarketingTemplateVersionRead,
+    dependencies=[Depends(require_permissions("marketing.template.sync"))],
+)
+async def sync_template_version_endpoint(
+    template_id: UUID,
+    version_id: UUID,
+    user: User = Depends(require_permissions("marketing.template.sync")),
+    db: AsyncSession = Depends(get_db),
+):
+    from app.modules.integrations.whatsapp_service import sync_templates_from_meta
+
+    version = await get_template_version_scoped(db, user, template_id, version_id)
+    template = await get_template_scoped(db, user, template_id)
+    version_id_value = version.id
+    if template.channel == "whatsapp":
+        account = await resolve_whatsapp_account(db, template.tenant_id)
+        if account is None:
+            raise ValidationError("Connect a WhatsApp Business account before syncing templates")
+        await sync_templates_from_meta(db, user, account)
+    await db.commit()
+    refreshed = await get_template_version_scoped(db, user, template_id, version_id_value)
+    return refreshed
+
+
+@router.post(
+    "/whatsapp/templates/sync",
+    dependencies=[Depends(require_permissions("marketing.template.sync"))],
+)
+async def sync_whatsapp_templates_endpoint(
+    account_id: UUID | None = Query(None),
+    user: User = Depends(require_permissions("marketing.template.sync")),
+    db: AsyncSession = Depends(get_db),
+):
+    account = await resolve_whatsapp_account(db, user.tenant_id, account_id)
+    if account is None:
+        raise ValidationError("Connect a WhatsApp Business account before syncing templates")
+    result = await sync_templates_from_meta(db, user, account)
+    await record_audit(
+        db,
+        user=user,
+        action="sync",
+        module="marketing",
+        entity="WhatsAppTemplate",
+        changes={"account_id": str(account.id), **result},
+    )
+    await db.commit()
+    return result
+
+
+@router.post(
+    "/campaigns/{campaign_id}/test-send",
+    dependencies=[Depends(require_permissions("marketing.campaign.test_send"))],
+)
+async def test_send_campaign_endpoint(
+    campaign_id: UUID,
+    payload: CampaignTestSendRequest,
+    user: User = Depends(require_permissions("marketing.campaign.test_send")),
+    db: AsyncSession = Depends(get_db),
+):
+    result = await campaign_test_send(
+        db,
+        user,
+        campaign_id,
+        recipient_type=payload.recipient_type,
+        recipient_id=payload.recipient_id,
+        variables=payload.variables,
+    )
+    await db.commit()
+    return result
 
 
 @router.get(

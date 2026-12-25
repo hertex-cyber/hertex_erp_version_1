@@ -16,12 +16,22 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.audit import record_audit
 from app.core.config import settings
 from app.core.exceptions import ConflictError, ForbiddenError, NotFoundError, ValidationError
 from app.modules.crm.models import Contact, Engagement, Lead, LeadTouchpoint
 from app.modules.crm.service import capture_consent, current_consent, enqueue_outbox
 from app.modules.identity.models import User
+from app.modules.integrations.models import WhatsAppAccount
 from app.modules.integrations.service import record_webhook_event, send_message
+from app.modules.integrations.whatsapp_service import (
+    build_template_components,
+    compile_template_version,
+    ensure_whatsapp_enabled,
+    resolve_account as resolve_whatsapp_account,
+    submit_template_to_meta,
+    template_parameters_snapshot,
+)
 from app.modules.marketing.models import (
     Campaign,
     CampaignRecipient,
@@ -35,9 +45,24 @@ from app.modules.sales.models import Customer
 
 logger = logging.getLogger("hertex.marketing")
 
+
+class ProviderDeliveryError(RuntimeError):
+    def __init__(
+        self,
+        detail: str,
+        *,
+        retryable: bool = True,
+        error_code: str | None = None,
+        retry_after_seconds: int | None = None,
+    ):
+        super().__init__(detail)
+        self.retryable = retryable
+        self.error_code = error_code
+        self.retry_after_seconds = retry_after_seconds
+
 SUPPORTED_CHANNELS = {"email", "whatsapp", "sms"}
 PLACEHOLDER_RE = re.compile(r"\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}")
-LANGUAGE_RE = re.compile(r"^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})?$")
+LANGUAGE_RE = re.compile(r"^[A-Za-z]{2,3}(?:[-_][A-Za-z0-9]{2,8})?$")
 ALLOWED_TEMPLATE_VARIABLES = {
     "name",
     "first_name",
@@ -988,7 +1013,14 @@ async def create_template(
         status="draft",
         provider_status="pending",
         provider_template_name=payload.provider_template_name,
+        provider_category=(getattr(payload, "provider_category", None) or "marketing").lower(),
+        provider_components=getattr(payload, "provider_components", None) or [],
+        parameter_mapping=getattr(payload, "parameter_mapping", None) or {},
     )
+    if channel == "whatsapp":
+        version.provider_components, version.parameter_mapping = compile_template_version(
+            template, version
+        )
     db.add(version)
     await db.flush()
     return template, version
@@ -1017,7 +1049,14 @@ async def create_template_version(
         status="draft",
         provider_status="pending",
         provider_template_name=payload.provider_template_name,
+        provider_category=(getattr(payload, "provider_category", None) or "marketing"),
+        provider_components=getattr(payload, "provider_components", None) or [],
+        parameter_mapping=getattr(payload, "parameter_mapping", None) or {},
     )
+    if template.channel == "whatsapp":
+        version.provider_components, version.parameter_mapping = compile_template_version(
+            template, version
+        )
     template.current_version = version_number
     template.status = "draft"
     db.add(version)
@@ -1031,14 +1070,39 @@ async def submit_template_version(
     version = await get_template_version_scoped(db, user, template_id, version_id)
     if version.status not in {"draft", "rejected"}:
         raise ConflictError("Only draft or rejected template versions can be submitted")
+    template = await db.get(MarketingTemplate, version.template_id)
+    if template is None:
+        raise NotFoundError("Template not found")
     version.status = "pending_approval"
     version.provider_status = "pending"
     version.submitted_at = _now()
     version.rejected_at = None
-    template = await db.get(MarketingTemplate, version.template_id)
-    if template is not None:
-        template.status = "pending_approval"
+    template.status = "pending_approval"
+    if template.channel == "whatsapp":
+        try:
+            result = await submit_template_to_meta(db, template, version)
+        except RuntimeError as exc:
+            raise ValidationError(f"Meta rejected the template submission: {exc}") from exc
+        version.provider_status = result.get("status", "pending")
+        if version.provider_status == "approved":
+            template.status = "approved"
+        elif version.provider_status == "rejected":
+            version.status = "rejected"
+            template.status = "rejected"
     await db.flush()
+    await record_audit(
+        db,
+        user=user,
+        action="submit",
+        module="marketing",
+        entity="MarketingTemplateVersion",
+        entity_id=version.id,
+        changes={
+            "template_id": str(template.id),
+            "channel": template.channel,
+            "provider_status": version.provider_status,
+        },
+    )
     return version
 
 
@@ -1052,6 +1116,16 @@ async def approve_template_version(
     if provider_status not in {"approved", "not_required"}:
         raise ValidationError("provider_status must be approved or not_required")
     template = await get_template_scoped(db, user, template_id)
+    if (
+        template.channel == "whatsapp"
+        and settings.WHATSAPP_TEMPLATE_APPROVAL_REQUIRED
+        and version.provider_status != "approved"
+    ):
+        raise ValidationError(
+            "WhatsApp template must be approved by Meta before local approval"
+        )
+    if template.channel == "whatsapp" and provider_status != "approved":
+        raise ValidationError("WhatsApp templates require provider_status approved")
     version.status = "approved"
     version.provider_status = provider_status
     version.approval_note = payload.note
@@ -1062,6 +1136,15 @@ async def approve_template_version(
     template.approved_version = max(template.approved_version or 0, version.version)
     template.status = "approved"
     await db.flush()
+    await record_audit(
+        db,
+        user=user,
+        action="approve",
+        module="marketing",
+        entity="MarketingTemplateVersion",
+        entity_id=version.id,
+        changes={"template_id": str(template.id), "provider_status": provider_status},
+    )
     return version
 
 
@@ -1085,7 +1168,32 @@ def _template_version_errors(
     errors: list[str] = []
     if version.status != "approved":
         errors.append("template version must be approved before launch")
-    if version.provider_status not in {"approved", "not_required"}:
+    if template.channel == "whatsapp":
+        if version.provider_status != "approved":
+            errors.append("Meta template approval is required before launch")
+        if not version.provider_template_name:
+            errors.append("Meta template name is required before launch")
+        components = version.provider_components or []
+        body_component = next(
+            (comp for comp in components if isinstance(comp, dict) and comp.get("type") == "body"),
+            None,
+        )
+        body_text = str((body_component or {}).get("text") or "")
+        placeholders = [int(match.group(1)) for match in re.finditer(r"\{\{\s*(\d+)\s*\}\}", body_text)]
+        mapping_body = list((version.parameter_mapping or {}).get("body") or [])
+        if placeholders:
+            if not mapping_body:
+                errors.append("template parameter mapping is required before launch")
+            elif len(mapping_body) != len(placeholders):
+                errors.append(
+                    f"template parameter mapping must contain {len(placeholders)} body variables"
+                )
+            invalid = [name for name in mapping_body if name not in ALLOWED_TEMPLATE_VARIABLES]
+            if invalid:
+                errors.append(
+                    "template parameter mapping uses unsupported variables: " + ", ".join(invalid)
+                )
+    elif version.provider_status not in {"approved", "not_required"}:
         errors.append("template provider approval is pending")
     return errors
 
@@ -1177,8 +1285,14 @@ async def get_segment_scoped(db: AsyncSession, user: User, segment_id: UUID) -> 
     return segment
 
 
+async def _ensure_campaign_channel_enabled(db: AsyncSession, campaign: Campaign) -> None:
+    if campaign.channel == "whatsapp":
+        await ensure_whatsapp_enabled(db, campaign.tenant_id)
+
+
 async def campaign_approve(db: AsyncSession, user: User, campaign_id: UUID) -> Campaign:
     campaign = await get_campaign_scoped(db, user, campaign_id)
+    await _ensure_campaign_channel_enabled(db, campaign)
     if campaign.status not in {"draft", "rejected"}:
         raise ConflictError("Only draft campaigns can be approved")
     if campaign.segment_id is None:
@@ -1206,11 +1320,45 @@ async def campaign_approve(db: AsyncSession, user: User, campaign_id: UUID) -> C
         "subject": version.subject,
         "body": version.body,
         "provider_template_name": version.provider_template_name,
+        "provider_template_id": version.provider_template_id,
+        "provider_category": version.provider_category,
+        "provider_components": version.provider_components or [],
+        "parameter_mapping": version.parameter_mapping or {},
     }
+    if campaign.channel == "whatsapp":
+        account = await resolve_whatsapp_account(
+            db, campaign.tenant_id, campaign.whatsapp_account_id
+        )
+        if account is None:
+            raise ValidationError(
+                "Connect a WhatsApp Business account before approving WhatsApp campaigns"
+            )
+        if not account.connected:
+            raise ValidationError("The selected WhatsApp account is not connected")
+        campaign.whatsapp_account_id = account.id
+        campaign.template_snapshot = {
+            **campaign.template_snapshot,
+            "whatsapp_account_id": str(account.id),
+            "phone_number_id": account.phone_number_id,
+            "waba_id": account.waba_id,
+        }
     campaign.status = "approved"
     campaign.approved_by_id = user.id
     campaign.approved_at = _now()
     await db.flush()
+    await record_audit(
+        db,
+        user=user,
+        action="approve",
+        module="marketing",
+        entity="Campaign",
+        entity_id=campaign.id,
+        changes={
+            "channel": campaign.channel,
+            "whatsapp_account_id": str(campaign.whatsapp_account_id) if campaign.whatsapp_account_id else None,
+            "template_version_id": str(campaign.template_version_id) if campaign.template_version_id else None,
+        },
+    )
     return campaign
 
 
@@ -1239,6 +1387,7 @@ async def campaign_launch(
 ) -> dict[str, Any]:
     now = _as_utc(now or _now())
     campaign = await get_campaign_scoped(db, user, campaign_id)
+    await _ensure_campaign_channel_enabled(db, campaign)
     if campaign.status != "approved":
         raise ConflictError("Campaign must be approved before launch")
     if campaign.segment_id is None:
@@ -1274,12 +1423,27 @@ async def campaign_launch(
             )
         ).all()
     }
+    account = None
+    if campaign.channel == "whatsapp":
+        account = await resolve_whatsapp_account(
+            db, campaign.tenant_id, campaign.whatsapp_account_id
+        )
+        if account is None:
+            raise ValidationError("WhatsApp account is required for WhatsApp campaigns")
+    if (
+        campaign.template_snapshot
+        and version.version != campaign.template_snapshot.get("version")
+    ):
+        raise ConflictError("Campaign template version changed; approve again before launch")
     send = CampaignSend(
         tenant_id=campaign.tenant_id,
         created_by_id=user.id,
         campaign_id=campaign.id,
         segment_id=segment.id,
         template_version_id=version.id,
+        whatsapp_account_id=account.id if account else None,
+        provider_phone_number_id=account.phone_number_id if account else None,
+        template_language=version.language,
         channel=campaign.channel,
         status="running",
         scheduled_at=now,
@@ -1385,7 +1549,7 @@ async def campaign_launch(
         },
     )
     await db.flush()
-    return {
+    result = {
         "campaign_id": campaign.id,
         "campaign_send_id": send.id,
         "total": total,
@@ -1394,6 +1558,19 @@ async def campaign_launch(
         "suppressed": counts["suppressed"],
         "opted_out": counts["opted_out"],
     }
+    await record_audit(
+        db,
+        user=user,
+        action="launch",
+        module="marketing",
+        entity="Campaign",
+        entity_id=campaign.id,
+        changes={
+            **{k: (str(v) if isinstance(v, UUID) else v) for k, v in result.items()},
+            "whatsapp_account_id": str(account.id) if account else None,
+        },
+    )
+    return result
 
 
 async def campaign_pause(db: AsyncSession, user: User, campaign_id: UUID) -> Campaign:
@@ -1403,6 +1580,14 @@ async def campaign_pause(db: AsyncSession, user: User, campaign_id: UUID) -> Cam
     now = _now()
     campaign.status = "paused"
     campaign.paused_at = now
+    await record_audit(
+        db,
+        user=user,
+        action="pause",
+        module="marketing",
+        entity="Campaign",
+        entity_id=campaign.id,
+    )
     send = await _latest_send(db, campaign.id)
     if send is not None and send.status == "running":
         send.status = "paused"
@@ -1425,6 +1610,14 @@ async def campaign_resume(db: AsyncSession, user: User, campaign_id: UUID) -> Ca
     now = _now()
     campaign.status = "running"
     campaign.resumed_at = now
+    await record_audit(
+        db,
+        user=user,
+        action="resume",
+        module="marketing",
+        entity="Campaign",
+        entity_id=campaign.id,
+    )
     send = await _latest_send(db, campaign.id)
     if send is not None and send.status == "paused":
         send.status = "running"
@@ -1522,9 +1715,20 @@ async def execute_campaign(
         "throttled": False,
         "pending": 0,
     }
+    await db.refresh(campaign, with_for_update=True)
     if campaign.status != "running":
         result["pending"] = await _remaining_work(db, campaign.id)
         return result
+    if campaign.channel == "whatsapp":
+        try:
+            await ensure_whatsapp_enabled(db, campaign.tenant_id)
+        except ForbiddenError:
+            campaign.status = "paused"
+            campaign.paused_at = now
+            campaign.last_error = "WhatsApp automation disabled for this workspace"
+            await db.flush()
+            result["pending"] = await _remaining_work(db, campaign.id)
+            return result
     version = await db.scalar(
         select(MarketingTemplateVersion).where(
             MarketingTemplateVersion.id == campaign.template_version_id,
@@ -1538,19 +1742,21 @@ async def execute_campaign(
         return result
     rate_limit = max(1, int(campaign.rate_limit_per_minute or 60))
     window_start = now - timedelta(minutes=1)
-    recent_sent = int(
-        (
-            await db.scalar(
-                select(func.count(CampaignRecipient.id)).where(
-                    CampaignRecipient.campaign_id == campaign.id,
-                    CampaignRecipient.status.in_(("sent", "delivered", "read", "converted")),
-                    CampaignRecipient.sent_at.is_not(None),
-                    CampaignRecipient.sent_at >= window_start,
-                )
-            )
-        )
-        or 0
+    rate_query = select(func.count(CampaignRecipient.id)).where(
+        CampaignRecipient.status.in_(("sent", "delivered", "read", "converted")),
+        CampaignRecipient.sent_at.is_not(None),
+        CampaignRecipient.sent_at >= window_start,
     )
+    if campaign.channel == "whatsapp" and campaign.whatsapp_account_id:
+        rate_query = rate_query.join(
+            Campaign, Campaign.id == CampaignRecipient.campaign_id
+        ).where(
+            Campaign.tenant_id == campaign.tenant_id,
+            Campaign.whatsapp_account_id == campaign.whatsapp_account_id,
+        )
+    else:
+        rate_query = rate_query.where(CampaignRecipient.campaign_id == campaign.id)
+    recent_sent = int((await db.scalar(rate_query)) or 0)
     if recent_sent >= rate_limit:
         result["throttled"] = True
         result["pending"] = await _remaining_work(db, campaign.id)
@@ -1558,6 +1764,27 @@ async def execute_campaign(
     batch_size = max(1, int(campaign.batch_size or 100))
     if limit is not None:
         batch_size = min(batch_size, max(1, limit))
+    stale_cutoff = now - timedelta(minutes=15)
+    stale = list(
+        (
+            await db.scalars(
+                select(CampaignRecipient).where(
+                    CampaignRecipient.campaign_id == campaign.id,
+                    CampaignRecipient.status == "sending",
+                    CampaignRecipient.locked_at.is_not(None),
+                    CampaignRecipient.locked_at < stale_cutoff,
+                )
+            )
+        ).all()
+    )
+    for stalled in stale:
+        stalled.status = "failed"
+        stalled.reason = "stale_lock"
+        stalled.locked_at = None
+        stalled.lock_owner = None
+        stalled.next_attempt_at = now
+    if stale:
+        await db.flush()
     due = list(
         (
             await db.scalars(
@@ -1572,6 +1799,7 @@ async def execute_campaign(
                 )
                 .order_by(CampaignRecipient.created_at.asc())
                 .limit(batch_size)
+                .with_for_update(skip_locked=True)
             )
         ).all()
     )
@@ -1609,15 +1837,35 @@ async def execute_campaign(
                 recipient.last_error = None
             result["processed"] += 1
             continue
+        variables = {
+            **(recipient.variables or {}),
+        }
+        template_components = None
+        template_parameters = None
+        if recipient.channel == "whatsapp":
+            mapping = version.parameter_mapping or {}
+            required_names = list(mapping.get("body") or [])
+            missing = [name for name in required_names if name not in variables]
+            if missing:
+                recipient.status = "skipped"
+                recipient.reason = "missing_template_parameters"
+                recipient.next_attempt_at = None
+                recipient.last_error = (
+                    "Template requires missing variables: " + ", ".join(missing)
+                )[:2000]
+                result["skipped"] += 1
+                result["processed"] += 1
+                await db.flush()
+                continue
+            template_components = build_template_components(version, variables)
+            template_parameters = template_parameters_snapshot(version, variables)
         recipient.attempts = (recipient.attempts or 0) + 1
         recipient.status = "sending"
         recipient.locked_at = now
         recipient.lock_owner = "marketing-executor"
         recipient.reason = None
+        recipient.template_parameters = template_parameters or []
         await db.flush()
-        variables = {
-            **(recipient.variables or {}),
-        }
         body = recipient.rendered_body or render_template_text(version.body, variables)
         subject = recipient.rendered_subject or render_template_text(version.subject, variables)
         try:
@@ -1631,6 +1879,10 @@ async def execute_campaign(
                     template=version.provider_template_name,
                     module="marketing",
                     related_id=campaign.id,
+                    account_id=campaign.whatsapp_account_id if recipient.channel == "whatsapp" else None,
+                    language=version.language,
+                    components=template_components,
+                    template_parameters=template_parameters,
                     payload={
                         "subject": subject,
                         "marketing_campaign_id": str(campaign.id),
@@ -1641,8 +1893,14 @@ async def execute_campaign(
                     },
                 )
                 if message.status == "failed":
-                    detail = ((message.payload or {}).get("delivery") or {}).get("detail")
-                    raise RuntimeError(detail or "Provider rejected the message")
+                    delivery = ((message.payload or {}).get("delivery") or {})
+                    detail = delivery.get("detail")
+                    raise ProviderDeliveryError(
+                        detail or "Provider rejected the message",
+                        retryable=bool(delivery.get("retryable", True)),
+                        error_code=delivery.get("error_code"),
+                        retry_after_seconds=delivery.get("retry_after_seconds"),
+                    )
         except ForbiddenError as exc:
             if exc.code == "CONSENT_REQUIRED":
                 recipient.status = "skipped"
@@ -1651,15 +1909,18 @@ async def execute_campaign(
                 recipient.failed_at = None
                 result["skipped"] += 1
                 result["processed"] += 1
-                sent_this_run += 1
                 continue
             raise
         except Exception as exc:
             error_text = str(exc)[:2000]
             recipient.last_error = error_text
+            recipient.provider_status = "failed"
+            recipient.provider_error_code = getattr(exc, "error_code", None)
+            recipient.provider_error_detail = error_text
             recipient.locked_at = None
             recipient.lock_owner = None
-            if (recipient.attempts or 0) >= (recipient.max_attempts or 3):
+            retryable = getattr(exc, "retryable", True)
+            if not retryable or (recipient.attempts or 0) >= (recipient.max_attempts or 3):
                 recipient.status = "dead_letter"
                 recipient.reason = "provider_error"
                 recipient.dead_lettered_at = now
@@ -1669,15 +1930,21 @@ async def execute_campaign(
                 recipient.status = "failed"
                 recipient.reason = "provider_error"
                 recipient.failed_at = now
-                recipient.next_attempt_at = now + timedelta(
-                    seconds=_backoff_seconds(campaign, recipient.attempts or 1)
-                )
+                backoff = _backoff_seconds(campaign, recipient.attempts or 1)
+                retry_after = getattr(exc, "retry_after_seconds", None)
+                if retry_after:
+                    backoff = max(backoff, int(retry_after))
+                recipient.next_attempt_at = now + timedelta(seconds=backoff)
                 result["failed"] += 1
             result["processed"] += 1
             sent_this_run += 1
             await db.flush()
             continue
         recipient.status = "sent"
+        recipient.provider_status = "sent"
+        recipient.provider_error_code = None
+        recipient.provider_error_title = None
+        recipient.provider_error_detail = None
         recipient.channel_message_id = message.id
         recipient.provider_message_id = message.external_id or f"local:{message.id}"
         recipient.sent_at = now
@@ -1715,6 +1982,62 @@ async def process_campaign(
 ) -> dict[str, Any]:
     campaign = await get_campaign_scoped(db, user, campaign_id)
     return await execute_campaign(db, campaign, now=now, limit=limit)
+
+
+async def launch_due_campaigns(
+    db: AsyncSession, *, now: Optional[datetime] = None
+) -> dict[str, Any]:
+    now = _as_utc(now or _now())
+    due = list(
+        (
+            await db.scalars(
+                select(Campaign).where(
+                    Campaign.status == "approved",
+                    Campaign.is_active.is_(True),
+                    Campaign.scheduled_at.is_not(None),
+                    Campaign.scheduled_at <= now,
+                )
+            )
+        ).all()
+    )
+    result = {"due": len(due), "launched": 0, "failed": 0}
+    for campaign in due:
+        actor = None
+        if campaign.created_by_id:
+            actor = await db.get(User, campaign.created_by_id)
+        if actor is None or (actor.tenant_id is not None and actor.tenant_id != campaign.tenant_id):
+            actor = await db.scalar(
+                select(User)
+                .where(User.tenant_id == campaign.tenant_id, User.is_active.is_(True))
+                .order_by(User.created_at.asc())
+                .limit(1)
+            )
+        if actor is None:
+            result["failed"] += 1
+            logger.warning("marketing.schedule.no_actor campaign_id=%s", campaign.id)
+            continue
+        try:
+            await campaign_launch(db, actor, campaign.id, now=now)
+            await db.commit()
+            result["launched"] += 1
+        except (ValidationError, ConflictError) as exc:
+            await db.rollback()
+            failed_campaign = await db.get(Campaign, campaign.id)
+            if failed_campaign is not None:
+                failed_campaign.status = "failed"
+                failed_campaign.last_error = str(exc)[:2000]
+                await db.commit()
+            result["failed"] += 1
+            logger.warning(
+                "marketing.schedule.launch_failed campaign_id=%s error=%s",
+                campaign.id,
+                exc,
+            )
+        except Exception:
+            await db.rollback()
+            result["failed"] += 1
+            logger.exception("marketing.schedule.launch_error campaign_id=%s", campaign.id)
+    return result
 
 
 async def process_due_campaigns(db: AsyncSession, *, now: Optional[datetime] = None) -> dict[str, Any]:
@@ -2268,6 +2591,9 @@ async def process_marketing_webhook(
             ignored += 1
             continue
         affected_campaigns.add(campaign.id)
+        recipient.provider_status = (
+            event_name if event_name in {"sent", "delivered", "read", "failed"} else recipient.provider_status
+        )
         if event_name == "sent":
             if recipient.sent_at is None:
                 recipient.sent_at = occurred_at
@@ -2414,9 +2740,16 @@ async def replay_recipient(
     recipient.lock_owner = None
     recipient.last_error = None
     recipient.reason = None
+    recipient.provider_status = None
+    recipient.provider_error_code = None
+    recipient.provider_error_title = None
+    recipient.provider_error_detail = None
+    recipient.channel_message_id = None
+    recipient.provider_message_id = None
     recipient.replay_count = (recipient.replay_count or 0) + 1
     campaign = await db.get(Campaign, recipient.campaign_id)
     if campaign is not None:
+        await _ensure_campaign_channel_enabled(db, campaign)
         await refresh_send_counts(db, campaign)
         if campaign.status == "completed":
             campaign.status = "running"
@@ -2426,4 +2759,72 @@ async def replay_recipient(
                 send.status = "running"
                 send.completed_at = None
     await db.flush()
+    await record_audit(
+        db,
+        user=user,
+        action="replay",
+        module="marketing",
+        entity="CampaignRecipient",
+        entity_id=recipient.id,
+        changes={"campaign_id": str(recipient.campaign_id), "replay_count": recipient.replay_count},
+    )
     return recipient
+
+
+async def campaign_test_send(
+    db: AsyncSession, user: User, campaign_id: UUID, *, recipient_type: str, recipient_id: UUID, variables: dict[str, Any]
+) -> dict[str, Any]:
+    campaign = await get_campaign_scoped(db, user, campaign_id)
+    await _ensure_campaign_channel_enabled(db, campaign)
+    version, errors = await resolve_campaign_template_version(db, campaign, require_approved=True)
+    if version is None or errors:
+        raise ValidationError("Invalid campaign template", extra=errors or ["template is invalid"])
+    evaluation = await evaluate_recipient(
+        db,
+        campaign.tenant_id,
+        recipient_type,
+        recipient_id,
+        campaign.channel,
+        purpose="transactional" if campaign.channel == "whatsapp" else "marketing",
+    )
+    details = evaluation.get("details") or {}
+    address = evaluation.get("address")
+    if not address:
+        raise ValidationError("Recipient has no address for this channel")
+    merged = {**details, "campaign_name": campaign.name, **variables}
+    components = None
+    params = None
+    if campaign.channel == "whatsapp":
+        mapping = version.parameter_mapping or {}
+        missing = [name for name in mapping.get("body", []) if name not in merged]
+        if missing:
+            raise ValidationError(
+                "Missing template variables", extra=[f"missing variable {name}" for name in missing]
+            )
+        components = build_template_components(version, merged)
+        params = template_parameters_snapshot(version, merged)
+    message = await send_message(
+        db,
+        tenant_id=campaign.tenant_id,
+        channel=campaign.channel,
+        to=address,
+        body=render_template_text(version.body, merged),
+        template=version.provider_template_name,
+        module="marketing",
+        related_id=campaign.id,
+        account_id=campaign.whatsapp_account_id if campaign.channel == "whatsapp" else None,
+        language=version.language,
+        components=components,
+        template_parameters=params,
+        payload={
+            "subject": render_template_text(version.subject, merged),
+            "marketing_campaign_id": str(campaign.id),
+            "test_send": True,
+        },
+    )
+    delivery = (message.payload or {}).get("delivery") or {}
+    return {
+        "message_id": message.id,
+        "status": message.status,
+        "detail": delivery.get("detail", message.status),
+    }

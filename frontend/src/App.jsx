@@ -195,6 +195,7 @@ const ActivityPage = lazy(() => import('./pages/resources/projects-collab').then
 const CampaignsPage = lazy(() => import('./pages/resources/marketing').then((module) => ({ default: module.CampaignsPage })))
 const SegmentsPage = lazy(() => import('./pages/resources/marketing').then((module) => ({ default: module.SegmentsPage })))
 const CampaignSendsPage = lazy(() => import('./pages/resources/marketing').then((module) => ({ default: module.CampaignSendsPage })))
+const WhatsAppAutomationPage = lazy(() => import('./pages/marketing/WhatsAppAutomationPage'))
 
 const SettingsHubPage = lazy(() => import('./pages/settings/SettingsHubPage'))
 const OrganisationPage = lazy(() => import('./pages/settings/OrganisationPage'))
@@ -456,6 +457,7 @@ export default function App() {
           <Route path="/marketing/campaigns" element={<Page><CampaignsPage /></Page>} />
           <Route path="/marketing/segments" element={<Page><SegmentsPage /></Page>} />
           <Route path="/marketing/sends" element={<Page><CampaignSendsPage /></Page>} />
+          <Route path="/marketing/whatsapp" element={<Page><WhatsAppAutomationPage /></Page>} />
 
           <Route path="/settings" element={<Page><SettingsHubPage /></Page>} />
           <Route path="/settings/organisation" element={<Page><OrganisationPage /></Page>} />

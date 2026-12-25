@@ -2,7 +2,7 @@ from datetime import datetime
 from typing import Any, Optional
 from uuid import UUID
 
-from sqlalchemy import JSON, DateTime, Integer, String, Text, UniqueConstraint
+from sqlalchemy import JSON, Boolean, DateTime, Integer, LargeBinary, String, Text, UniqueConstraint
 from sqlalchemy.dialects.postgresql import UUID as PGUUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -59,3 +59,36 @@ class WebhookEvent(BaseModel, TenantMixin):
         DateTime(timezone=True), nullable=True, index=True
     )
     payload: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+
+
+class WhatsAppAccount(TenantBaseModel):
+    __tablename__ = "integration_whatsapp_accounts"
+    __table_args__ = (
+        UniqueConstraint(
+            "tenant_id",
+            "phone_number_id",
+            name="uq_whatsapp_accounts_tenant_phone_number",
+        ),
+    )
+
+    phone_number_id: Mapped[str] = mapped_column(String(160), nullable=False, index=True)
+    waba_id: Mapped[Optional[str]] = mapped_column(String(160), nullable=True, index=True)
+    display_phone_number: Mapped[Optional[str]] = mapped_column(String(40), nullable=True)
+    verified_name: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
+    access_token_ciphertext: Mapped[Optional[bytes]] = mapped_column(LargeBinary, nullable=True)
+    access_token_nonce: Mapped[Optional[bytes]] = mapped_column(LargeBinary, nullable=True)
+    access_token_key_version: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    token_expires_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    quality_rating: Mapped[Optional[str]] = mapped_column(String(40), nullable=True)
+    messaging_limit_tier: Mapped[Optional[str]] = mapped_column(String(80), nullable=True)
+    is_default: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    webhook_subscribed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_synced_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    provider_metadata: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+
+    @property
+    def connected(self) -> bool:
+        return bool(
+            self.access_token_ciphertext
+            and self.access_token_nonce is not None
+        )
