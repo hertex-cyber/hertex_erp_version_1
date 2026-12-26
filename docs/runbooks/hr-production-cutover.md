@@ -4,8 +4,8 @@
 
 - Back up the production database and verify restore access before any schema or payroll cutover.
 - Deploy backend and frontend from the same release; run `alembic upgrade head` from `backend/` with the production `DATABASE_URL`.
-- Verify migration `b6c7d8e9f0a1` (HR tax workflow, attendance batches, e-sign, positions) is applied and `alembic current` matches head.
-- Confirm the HR role templates include `hr.position.*`, `hr.taxdeclaration.*`, `hr.attendance.*`, `hr.offer.*`, and employee ESS permissions.
+- Verify migrations through `c7d8e9f0a1b2` (HR tax workflow, attendance batches, e-sign, positions, and P2 HCM tables) are applied and `alembic current` matches head.
+- Confirm the HR role templates include `hr.position.*`, `hr.taxdeclaration.*`, `hr.attendance.*`, `hr.offer.*`, `hr.reviewcycle.*`, `hr.goal.*`, `hr.benefitenrollment.*`, `hr.reimbursementclaim.*`, `hr.employeeloan.*`, `hr.courseassignment.*`, `hr.employeecase.*`, `hr.headcountplan.*`, `hr.successionplan.*`, `hr.compensationbenchmark.*`, `hr.analytics.*`, and employee ESS permissions.
 - Configure real provider credentials only through encrypted Integrations settings. Never put ESSL app keys, e-sign API secrets, or SMTP credentials in source files, logs, or this runbook.
 
 ## Scheduling and Workers
@@ -49,11 +49,20 @@ Use a parallel payroll cycle on production-like data before switching live payro
 3. Reconcile challans/remittances to liabilities and verify PF/ESI/TDS/PT/gratuity exports are filing-ready.
 4. Obtain named sign-off from HR/payroll operations, finance, and compliance in the release ticket. Record variance disposition; zero unexplained variance is required.
 
+## P2 Enterprise HCM
+
+- Migration `c7d8e9f0a1b2` is additive and creates the 16 P2 tables for performance, benefits/claims/loans, learning, employee relations, workforce planning/succession, compensation, and analytics.
+- HR admins use HR → Enterprise HCM (`/hr/hcm`) for review cycles, goals, reviews, 360 feedback, benefit plans/enrollments, claims, loans, courses/assignments, cases/POSH, headcount/succession plans, compensation benchmarks/analysis, and analytics/CSV exports.
+- Employees use ESS → Growth & benefits (`/hr/ess`) for assigned goals, learning, benefits, and submitting reimbursement claims.
+- Before cutover, verify one review-cycle activate/launch flow, one benefit enrollment decision, one claim submit/approve/pay cycle, one compliance summary load, one employee case close, and one analytics CSV download in staging; confirm RBAC blocks unauthorized roles.
+- The generic `POST /api/v1/hr/review-cycles` create schema excludes `status`; review cycles start in the backend default draft state.
+
 ## Migration Timing and Dev SQLite Note
 
-- PostgreSQL is the production target. All `server_default` timestamps in the new HR migration use SQLAlchemy `func.now()` for SQLite/PostgreSQL portability; do not use raw `now()` in SQLite defaults.
-- The dev SQLite database was migrated from `a5b6c7d8e9f0` to `b6c7d8e9f0a1`; empty new tables (`hr_positions`, `hr_attendance_import_batches`) must be recreated if they were created by an earlier buggy migration revision. Production cutover should use a clean migration run, not table recreation.
-- Run `alembic downgrade -1` only after a backup and only during an approved rollback window; verify application rollback compatibility because downgrade drops new HR P1 columns/tables.
+- PostgreSQL is the production target. All `server_default` timestamps in the new HR migrations use SQLAlchemy `func.now()` for SQLite/PostgreSQL portability; do not use raw `now()` in SQLite defaults.
+- The dev SQLite database was migrated from `a5b6c7d8e9f0` to `b6c7d8e9f0a1`, then to `c7d8e9f0a1b2`; pre-P2 backups were kept at `/tmp/hertex-dev-before-p2.sqlite3` and `/tmp/hertex-dev-before-p2-apply.sqlite3`. Empty new P1 tables (`hr_positions`, `hr_attendance_import_batches`) must be recreated if they were created by an earlier buggy migration revision. Production cutover should use a clean migration run, not table recreation.
+- Do not use SQLite autogenerate to regenerate the P2 migration: SQLite reflection reports unrelated `NUMERIC`→`UUID` type changes across existing tables. The manual migration `c7d8e9f0a1b2` should be retained and tested on a copy before applying.
+- Run `alembic downgrade -1` only after a backup and only during an approved rollback window; downgrading `c7d8e9f0a1b2` drops the 16 P2 tables and their data. Verify application rollback compatibility before any downgrade.
 
 ## Verification Checklist
 
@@ -63,6 +72,7 @@ Use a parallel payroll cycle on production-like data before switching live payro
 - [ ] ESS tax declaration submit → HR verify/reject → payroll effect verified in staging.
 - [ ] ESSL/CSV import and batch retry verified, including idempotent re-import.
 - [ ] Offer e-sign request/callback and consent-gated notification verified.
+- [ ] P2 Enterprise HCM review-cycle, benefits/claims/loans, learning compliance, cases, headcount/succession, compensation, analytics CSV, and ESS growth/benefits flows verified with RBAC.
 - [ ] Parallel payroll reconciliation signed off by HR, finance, and compliance.
 - [ ] Rollback owner, backup location, and communication plan recorded in release ticket.
 

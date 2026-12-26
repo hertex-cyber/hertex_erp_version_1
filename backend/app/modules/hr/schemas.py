@@ -1128,3 +1128,267 @@ class ComplianceAcknowledgeRequest(ORMModel):
 
 class OutboxDispatchRequest(ORMModel):
     limit: int = Field(default=50, ge=1, le=200)
+
+
+# ---------------------------------------------------------------------------
+# P2 enterprise HCM expansion
+# ---------------------------------------------------------------------------
+
+
+class ReviewCycleDecisionRequest(ORMModel):
+    model_config = ConfigDict(extra="forbid")
+    action: Literal["activate", "calibrate", "close"]
+    notes: Optional[str] = None
+
+
+class ReviewCycleLaunchRequest(ORMModel):
+    model_config = ConfigDict(extra="forbid")
+    employee_ids: Optional[list[UUID]] = None
+    reviewer_id: Optional[UUID] = None
+
+
+class GoalCreateRequest(ORMModel):
+    model_config = ConfigDict(extra="forbid")
+    employee_id: UUID
+    review_cycle_id: Optional[UUID] = None
+    parent_goal_id: Optional[UUID] = None
+    title: str = Field(min_length=1, max_length=200)
+    description: Optional[str] = None
+    goal_type: Literal["goal", "okr", "kra", "development"] = "goal"
+    category: Optional[str] = Field(default=None, max_length=80)
+    weight: Optional[Decimal] = Field(default=None, ge=0, le=100)
+    start_date: Optional[date] = None
+    due_date: Optional[date] = None
+    key_results_json: Optional[dict[str, Any]] = None
+    aligned_position_code: Optional[str] = Field(default=None, max_length=60)
+
+
+class GoalUpdateRequest(ORMModel):
+    model_config = ConfigDict(extra="forbid")
+    title: Optional[str] = Field(default=None, min_length=1, max_length=200)
+    description: Optional[str] = None
+    category: Optional[str] = Field(default=None, max_length=80)
+    weight: Optional[Decimal] = Field(default=None, ge=0, le=100)
+    start_date: Optional[date] = None
+    due_date: Optional[date] = None
+    key_results_json: Optional[dict[str, Any]] = None
+    aligned_position_code: Optional[str] = Field(default=None, max_length=60)
+
+
+class GoalProgressRequest(ORMModel):
+    model_config = ConfigDict(extra="forbid")
+    progress: int = Field(ge=0, le=100)
+    note: Optional[str] = None
+
+
+class PerformanceReviewCreateRequest(ORMModel):
+    model_config = ConfigDict(extra="forbid")
+    review_cycle_id: UUID
+    employee_id: UUID
+    reviewer_id: Optional[UUID] = None
+
+
+class PerformanceSelfReviewRequest(ORMModel):
+    model_config = ConfigDict(extra="forbid")
+    self_comments: Optional[str] = None
+    ratings_json: Optional[dict[str, Any]] = None
+    overall_rating: Optional[Decimal] = Field(default=None, ge=0, le=5)
+
+
+class PerformanceManagerReviewRequest(ORMModel):
+    model_config = ConfigDict(extra="forbid")
+    reviewer_id: Optional[UUID] = None
+    manager_comments: Optional[str] = None
+    ratings_json: Optional[dict[str, Any]] = None
+    overall_rating: Optional[Decimal] = Field(default=None, ge=0, le=5)
+    development_plan: Optional[str] = None
+
+
+class FeedbackCreateRequest(ORMModel):
+    model_config = ConfigDict(extra="forbid")
+    subject_employee_id: UUID
+    review_cycle_id: Optional[UUID] = None
+    reviewer_employee_id: Optional[UUID] = None
+    relationship: Literal["self", "manager", "peer", "direct_report", "customer"] = "peer"
+    is_anonymous: bool = False
+
+
+class FeedbackSubmitRequest(ORMModel):
+    model_config = ConfigDict(extra="forbid")
+    rating: Optional[Decimal] = Field(default=None, ge=0, le=5)
+    comments: str = Field(min_length=1)
+
+
+class BenefitEnrollmentCreateRequest(ORMModel):
+    model_config = ConfigDict(extra="forbid")
+    plan_id: UUID
+    employee_id: UUID
+    coverage_start: Optional[date] = None
+    coverage_end: Optional[date] = None
+    dependents_json: Optional[dict[str, Any]] = None
+    notes: Optional[str] = None
+
+
+class BenefitEnrollmentDecisionRequest(ORMModel):
+    model_config = ConfigDict(extra="forbid")
+    action: Literal["approve", "reject", "terminate"]
+    notes: Optional[str] = None
+
+
+class ReimbursementClaimCreateRequest(ORMModel):
+    model_config = ConfigDict(extra="forbid")
+    employee_id: Optional[UUID] = None
+    claim_type: str = Field(min_length=1, max_length=50)
+    amount: Decimal = Field(gt=0)
+    expense_date: date
+    description: Optional[str] = None
+    receipt_document_id: Optional[UUID] = None
+    submit: bool = False
+
+
+class ReimbursementDecisionRequest(ORMModel):
+    model_config = ConfigDict(extra="forbid")
+    action: Literal["approve", "reject"]
+    reason: Optional[str] = None
+
+
+class ReimbursementPayRequest(ORMModel):
+    model_config = ConfigDict(extra="forbid")
+    payment_reference: str = Field(min_length=1, max_length=120)
+
+
+class EmployeeLoanCreateRequest(ORMModel):
+    model_config = ConfigDict(extra="forbid")
+    employee_id: UUID
+    loan_type: Literal["loan", "advance", "salary_advance"] = "advance"
+    principal: Decimal = Field(gt=0)
+    installment_count: int = Field(default=1, ge=1, le=120)
+    purpose: Optional[str] = None
+
+
+class EmployeeLoanDecisionRequest(ORMModel):
+    model_config = ConfigDict(extra="forbid")
+    action: Literal["approve", "reject", "disburse", "close"]
+    notes: Optional[str] = None
+
+
+class EmployeeLoanRepaymentRequest(ORMModel):
+    model_config = ConfigDict(extra="forbid")
+    amount: Decimal = Field(gt=0)
+    payment_reference: Optional[str] = Field(default=None, max_length=120)
+
+
+class CourseAssignmentCreateRequest(ORMModel):
+    model_config = ConfigDict(extra="forbid")
+    course_id: UUID
+    employee_ids: list[UUID] = Field(min_length=1)
+    due_date: Optional[date] = None
+    notes: Optional[str] = None
+
+
+class CourseProgressRequest(ORMModel):
+    model_config = ConfigDict(extra="forbid")
+    progress: int = Field(ge=0, le=100)
+    score: Optional[Decimal] = Field(default=None, ge=0, le=100)
+    certificate_reference: Optional[str] = Field(default=None, max_length=160)
+    certified_until: Optional[date] = None
+    notes: Optional[str] = None
+    complete: bool = False
+
+
+class EmployeeCaseCreateRequest(ORMModel):
+    model_config = ConfigDict(extra="forbid")
+    case_type: Literal["grievance", "posh", "disciplinary", "investigation"] = "grievance"
+    title: str = Field(min_length=1, max_length=200)
+    description: Optional[str] = None
+    complainant_employee_id: Optional[UUID] = None
+    subject_employee_id: Optional[UUID] = None
+    assigned_to_id: Optional[UUID] = None
+    confidentiality: Literal["standard", "confidential", "restricted"] = "standard"
+    priority: Literal["low", "normal", "high", "critical"] = "normal"
+    due_date: Optional[date] = None
+
+
+class CaseActionCreateRequest(ORMModel):
+    model_config = ConfigDict(extra="forbid")
+    action_type: str = Field(min_length=1, max_length=50)
+    notes: str = Field(min_length=1)
+    action_date: Optional[datetime] = None
+    document_id: Optional[UUID] = None
+    outcome: Optional[str] = None
+
+
+class CaseCloseRequest(ORMModel):
+    model_config = ConfigDict(extra="forbid")
+    status: Literal["resolved", "closed"]
+    findings: Optional[str] = None
+    resolution: Optional[str] = None
+
+
+class CaseAssignRequest(ORMModel):
+    model_config = ConfigDict(extra="forbid")
+    assigned_to_id: Optional[UUID] = None
+    priority: Optional[Literal["low", "normal", "high", "critical"]] = None
+
+
+class HeadcountPlanCreateRequest(ORMModel):
+    model_config = ConfigDict(extra="forbid")
+    title: str = Field(min_length=1, max_length=180)
+    department_id: Optional[UUID] = None
+    position_code: Optional[str] = Field(default=None, max_length=60)
+    financial_year: str = Field(min_length=4, max_length=12)
+    planned_headcount: int = Field(default=0, ge=0)
+    current_headcount: int = Field(default=0, ge=0)
+    budget_amount: Optional[Decimal] = Field(default=None, ge=0)
+    owner_id: Optional[UUID] = None
+    notes: Optional[str] = None
+
+
+class HeadcountPlanUpdateRequest(ORMModel):
+    model_config = ConfigDict(extra="forbid")
+    title: Optional[str] = Field(default=None, min_length=1, max_length=180)
+    department_id: Optional[UUID] = None
+    position_code: Optional[str] = Field(default=None, max_length=60)
+    financial_year: Optional[str] = Field(default=None, min_length=4, max_length=12)
+    planned_headcount: Optional[int] = Field(default=None, ge=0)
+    current_headcount: Optional[int] = Field(default=None, ge=0)
+    budget_amount: Optional[Decimal] = Field(default=None, ge=0)
+    owner_id: Optional[UUID] = None
+    notes: Optional[str] = None
+
+
+class HeadcountPlanDecisionRequest(ORMModel):
+    model_config = ConfigDict(extra="forbid")
+    action: Literal["approve", "activate", "close"]
+    notes: Optional[str] = None
+
+
+class SuccessionPlanCreateRequest(ORMModel):
+    model_config = ConfigDict(extra="forbid")
+    position_id: Optional[UUID] = None
+    position_code: Optional[str] = Field(default=None, max_length=60)
+    incumbent_employee_id: Optional[UUID] = None
+    criticality: Literal["low", "medium", "high", "critical"] = "medium"
+    notes: Optional[str] = None
+
+
+class SuccessionPlanDecisionRequest(ORMModel):
+    model_config = ConfigDict(extra="forbid")
+    action: Literal["activate", "close"]
+    notes: Optional[str] = None
+
+
+class SuccessionCandidateCreateRequest(ORMModel):
+    model_config = ConfigDict(extra="forbid")
+    employee_id: UUID
+    readiness: Literal["ready_now", "1_year", "2_years"] = "1_year"
+    rating: Optional[Decimal] = Field(default=None, ge=0, le=5)
+    development_notes: Optional[str] = None
+
+
+class SuccessionCandidateUpdateRequest(ORMModel):
+    model_config = ConfigDict(extra="forbid")
+    readiness: Optional[Literal["ready_now", "1_year", "2_years"]] = None
+    rating: Optional[Decimal] = Field(default=None, ge=0, le=5)
+    development_notes: Optional[str] = None
+    status: Optional[Literal["active", "withdrawn"]] = None

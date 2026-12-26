@@ -55,6 +55,11 @@ MODULE_RESOURCES: dict[str, list[str]] = {
         "requisition", "jobposting", "candidate", "position",
         "application", "pipelinestage", "interview", "offer", "recruitmentactivity",
         "aisignal", "outbox",
+        "reviewcycle", "goal", "performancereview", "feedback",
+        "benefitplan", "benefitenrollment", "reimbursementclaim", "employeeloan",
+        "course", "courseassignment",
+        "employeecase", "caseaction",
+        "headcountplan", "successionplan", "successioncandidate", "compensationbenchmark",
     ],
     "pos": ["session", "sale"],
     "projects": [
@@ -318,6 +323,8 @@ EXTRA_PERMISSIONS: dict[str, tuple[str, str, str]] = {
     "hr.outbox.retry": ("hr", "retry", "Retry failed HR outbox events"),
     "hr.ess.use": ("hr", "self", "Use employee self-service profile, leave, attendance and payslips"),
     "hr.mss.use": ("hr", "approve", "Use manager self-service team and approval inbox"),
+    "hr.analytics.read": ("hr", "read", "Read enterprise people analytics and HCM dashboards"),
+    "hr.analytics.export": ("hr", "export", "Export people analytics warehouse extracts"),
 }
 
 

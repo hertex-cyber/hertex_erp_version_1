@@ -1025,3 +1025,426 @@ class HrOutboxEvent(TenantBaseModel):
     next_attempt_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     published_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     last_error: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+
+
+GOAL_STATUSES = "'draft','active','completed','cancelled'"
+REVIEW_CYCLE_STATUSES = "'draft','active','calibration','closed'"
+PERFORMANCE_REVIEW_STATUSES = "'draft','self_submitted','manager_submitted','completed'"
+FEEDBACK_STATUSES = "'requested','submitted','acknowledged'"
+BENEFIT_PLAN_STATUSES = "'draft','active','retired'"
+BENEFIT_ENROLLMENT_STATUSES = "'pending','active','rejected','terminated'"
+REIMBURSEMENT_STATUSES = "'draft','submitted','approved','rejected','paid'"
+LOAN_STATUSES = "'requested','approved','rejected','active','closed'"
+COURSE_STATUSES = "'draft','published','archived'"
+COURSE_ASSIGNMENT_STATUSES = "'assigned','in_progress','completed','cancelled'"
+CASE_STATUSES = "'open','investigating','resolved','closed'"
+HEADCOUNT_PLAN_STATUSES = "'draft','approved','active','closed'"
+SUCCESSION_PLAN_STATUSES = "'draft','active','closed'"
+BENCHMARK_STATUSES = "'draft','active','expired'"
+
+
+class ReviewCycle(TenantBaseModel):
+    __tablename__ = "hr_review_cycles"
+    __table_args__ = (
+        CheckConstraint(f"status IN ({REVIEW_CYCLE_STATUSES})", name="ck_hr_review_cycles_status"),
+        UniqueConstraint("tenant_id", "name", name="uq_hr_review_cycles_tenant_name"),
+    )
+
+    name: Mapped[str] = mapped_column(String(160), nullable=False, index=True)
+    cycle_type: Mapped[str] = mapped_column(String(40), default="annual", nullable=False)
+    description: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    start_date: Mapped[date] = mapped_column(Date, nullable=False)
+    end_date: Mapped[date] = mapped_column(Date, nullable=False)
+    self_review_deadline: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    manager_review_deadline: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    status: Mapped[str] = mapped_column(String(20), default="draft", nullable=False, index=True)
+    version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+
+
+class Goal(TenantBaseModel):
+    __tablename__ = "hr_goals"
+    __table_args__ = (
+        CheckConstraint(f"status IN ({GOAL_STATUSES})", name="ck_hr_goals_status"),
+        CheckConstraint("progress >= 0 AND progress <= 100", name="ck_hr_goals_progress"),
+    )
+
+    employee_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("hr_employees.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    review_cycle_id: Mapped[Optional[UUID]] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("hr_review_cycles.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    parent_goal_id: Mapped[Optional[UUID]] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey("hr_goals.id", ondelete="SET NULL", use_alter=True, name="fk_hr_goals_parent"),
+        nullable=True,
+        index=True,
+    )
+    title: Mapped[str] = mapped_column(String(200), nullable=False)
+    description: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    goal_type: Mapped[str] = mapped_column(String(30), default="goal", nullable=False, index=True)
+    category: Mapped[Optional[str]] = mapped_column(String(80), nullable=True)
+    weight: Mapped[Optional[Decimal]] = mapped_column(Numeric(5, 2), nullable=True)
+    progress: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    status: Mapped[str] = mapped_column(String(20), default="active", nullable=False, index=True)
+    start_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    due_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True, index=True)
+    key_results_json: Mapped[Optional[dict[str, Any]]] = mapped_column(JSON, nullable=True)
+    aligned_position_code: Mapped[Optional[str]] = mapped_column(String(60), nullable=True)
+    version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+
+
+class PerformanceReview(TenantBaseModel):
+    __tablename__ = "hr_performance_reviews"
+    __table_args__ = (
+        CheckConstraint(
+            f"status IN ({PERFORMANCE_REVIEW_STATUSES})", name="ck_hr_performance_reviews_status"
+        ),
+        UniqueConstraint(
+            "tenant_id", "review_cycle_id", "employee_id", name="uq_hr_performance_reviews_cycle_employee"
+        ),
+    )
+
+    review_cycle_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("hr_review_cycles.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    employee_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("hr_employees.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    reviewer_id: Mapped[Optional[UUID]] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("hr_employees.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    overall_rating: Mapped[Optional[Decimal]] = mapped_column(Numeric(3, 2), nullable=True)
+    ratings_json: Mapped[Optional[dict[str, Any]]] = mapped_column(JSON, nullable=True)
+    self_comments: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    manager_comments: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    development_plan: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    status: Mapped[str] = mapped_column(String(30), default="draft", nullable=False, index=True)
+    self_submitted_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    manager_submitted_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    completed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+
+
+class FeedbackEntry(TenantBaseModel):
+    __tablename__ = "hr_feedback_entries"
+    __table_args__ = (
+        CheckConstraint(f"status IN ({FEEDBACK_STATUSES})", name="ck_hr_feedback_entries_status"),
+    )
+
+    review_cycle_id: Mapped[Optional[UUID]] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("hr_review_cycles.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    subject_employee_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("hr_employees.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    reviewer_employee_id: Mapped[Optional[UUID]] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("hr_employees.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    relationship: Mapped[str] = mapped_column(String(40), default="peer", nullable=False)
+    rating: Mapped[Optional[Decimal]] = mapped_column(Numeric(3, 2), nullable=True)
+    comments: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    is_anonymous: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    status: Mapped[str] = mapped_column(String(20), default="requested", nullable=False, index=True)
+    submitted_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+
+
+class BenefitPlan(TenantBaseModel):
+    __tablename__ = "hr_benefit_plans"
+    __table_args__ = (
+        CheckConstraint(f"status IN ({BENEFIT_PLAN_STATUSES})", name="ck_hr_benefit_plans_status"),
+        UniqueConstraint("tenant_id", "code", name="uq_hr_benefit_plans_tenant_code"),
+    )
+
+    code: Mapped[str] = mapped_column(String(60), nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(160), nullable=False)
+    plan_type: Mapped[str] = mapped_column(String(50), default="health_insurance", nullable=False, index=True)
+    provider: Mapped[Optional[str]] = mapped_column(String(160), nullable=True)
+    description: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    coverage_amount: Mapped[Optional[Decimal]] = mapped_column(Numeric(14, 2), nullable=True)
+    employer_contribution: Mapped[Decimal] = mapped_column(Numeric(14, 2), default=0, nullable=False)
+    employee_contribution: Mapped[Decimal] = mapped_column(Numeric(14, 2), default=0, nullable=False)
+    eligibility_json: Mapped[Optional[dict[str, Any]]] = mapped_column(JSON, nullable=True)
+    effective_from: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    effective_to: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    status: Mapped[str] = mapped_column(String(20), default="draft", nullable=False, index=True)
+    version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+
+
+class BenefitEnrollment(TenantBaseModel):
+    __tablename__ = "hr_benefit_enrollments"
+    __table_args__ = (
+        CheckConstraint(
+            f"status IN ({BENEFIT_ENROLLMENT_STATUSES})", name="ck_hr_benefit_enrollments_status"
+        ),
+    )
+
+    plan_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("hr_benefit_plans.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    employee_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("hr_employees.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    coverage_start: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    coverage_end: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    dependents_json: Mapped[Optional[dict[str, Any]]] = mapped_column(JSON, nullable=True)
+    employee_contribution: Mapped[Decimal] = mapped_column(Numeric(14, 2), default=0, nullable=False)
+    employer_contribution: Mapped[Decimal] = mapped_column(Numeric(14, 2), default=0, nullable=False)
+    status: Mapped[str] = mapped_column(String(20), default="pending", nullable=False, index=True)
+    approved_by_id: Mapped[Optional[UUID]] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    approved_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    terminated_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+
+
+class ReimbursementClaim(TenantBaseModel):
+    __tablename__ = "hr_reimbursement_claims"
+    __table_args__ = (
+        CheckConstraint(f"status IN ({REIMBURSEMENT_STATUSES})", name="ck_hr_reimbursement_claims_status"),
+        UniqueConstraint("tenant_id", "number", name="uq_hr_reimbursement_claims_tenant_number"),
+    )
+
+    number: Mapped[Optional[str]] = mapped_column(String(50), nullable=True, index=True)
+    employee_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("hr_employees.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    claim_type: Mapped[str] = mapped_column(String(50), default="other", nullable=False, index=True)
+    amount: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False)
+    expense_date: Mapped[date] = mapped_column(Date, nullable=False, index=True)
+    description: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    receipt_document_id: Mapped[Optional[UUID]] = mapped_column(PGUUID(as_uuid=True), nullable=True)
+    status: Mapped[str] = mapped_column(String(20), default="draft", nullable=False, index=True)
+    approved_by_id: Mapped[Optional[UUID]] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    approved_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    paid_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    payment_reference: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
+    rejection_reason: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+
+
+class EmployeeLoan(TenantBaseModel):
+    __tablename__ = "hr_employee_loans"
+    __table_args__ = (
+        CheckConstraint(f"status IN ({LOAN_STATUSES})", name="ck_hr_employee_loans_status"),
+    )
+
+    employee_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("hr_employees.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    loan_type: Mapped[str] = mapped_column(String(40), default="advance", nullable=False, index=True)
+    principal: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False)
+    installment_count: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    installment_amount: Mapped[Optional[Decimal]] = mapped_column(Numeric(14, 2), nullable=True)
+    repaid_amount: Mapped[Decimal] = mapped_column(Numeric(14, 2), default=0, nullable=False)
+    purpose: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    status: Mapped[str] = mapped_column(String(20), default="requested", nullable=False, index=True)
+    approved_by_id: Mapped[Optional[UUID]] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    approved_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    disbursed_at: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    closed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+
+
+class Course(TenantBaseModel):
+    __tablename__ = "hr_courses"
+    __table_args__ = (
+        CheckConstraint(f"status IN ({COURSE_STATUSES})", name="ck_hr_courses_status"),
+        UniqueConstraint("tenant_id", "code", name="uq_hr_courses_tenant_code"),
+    )
+
+    code: Mapped[str] = mapped_column(String(60), nullable=False, index=True)
+    title: Mapped[str] = mapped_column(String(200), nullable=False)
+    description: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    course_type: Mapped[str] = mapped_column(String(40), default="self_paced", nullable=False, index=True)
+    category: Mapped[Optional[str]] = mapped_column(String(80), nullable=True, index=True)
+    duration_hours: Mapped[Optional[Decimal]] = mapped_column(Numeric(6, 2), nullable=True)
+    mandatory: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False, index=True)
+    validity_months: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    content_url: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    status: Mapped[str] = mapped_column(String(20), default="draft", nullable=False, index=True)
+    version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+
+
+class CourseAssignment(TenantBaseModel):
+    __tablename__ = "hr_course_assignments"
+    __table_args__ = (
+        CheckConstraint(
+            f"status IN ({COURSE_ASSIGNMENT_STATUSES})", name="ck_hr_course_assignments_status"
+        ),
+        CheckConstraint("progress >= 0 AND progress <= 100", name="ck_hr_course_assignments_progress"),
+    )
+
+    course_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("hr_courses.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    employee_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("hr_employees.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    assigned_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    due_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True, index=True)
+    status: Mapped[str] = mapped_column(String(20), default="assigned", nullable=False, index=True)
+    progress: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    score: Mapped[Optional[Decimal]] = mapped_column(Numeric(5, 2), nullable=True)
+    completed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    certificate_reference: Mapped[Optional[str]] = mapped_column(String(160), nullable=True)
+    certified_until: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+
+
+class EmployeeCase(TenantBaseModel):
+    __tablename__ = "hr_employee_cases"
+    __table_args__ = (
+        CheckConstraint(f"status IN ({CASE_STATUSES})", name="ck_hr_employee_cases_status"),
+        UniqueConstraint("tenant_id", "number", name="uq_hr_employee_cases_tenant_number"),
+    )
+
+    number: Mapped[Optional[str]] = mapped_column(String(50), nullable=True, index=True)
+    case_type: Mapped[str] = mapped_column(String(40), default="grievance", nullable=False, index=True)
+    title: Mapped[str] = mapped_column(String(200), nullable=False)
+    description: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    complainant_employee_id: Mapped[Optional[UUID]] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("hr_employees.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    subject_employee_id: Mapped[Optional[UUID]] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("hr_employees.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    filed_by_id: Mapped[Optional[UUID]] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    assigned_to_id: Mapped[Optional[UUID]] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    confidentiality: Mapped[str] = mapped_column(String(20), default="standard", nullable=False, index=True)
+    priority: Mapped[str] = mapped_column(String(20), default="normal", nullable=False, index=True)
+    status: Mapped[str] = mapped_column(String(20), default="open", nullable=False, index=True)
+    filed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    due_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    findings: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    resolution: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    resolved_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    closed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+
+
+class CaseAction(TenantBaseModel):
+    __tablename__ = "hr_case_actions"
+
+    case_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("hr_employee_cases.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    action_type: Mapped[str] = mapped_column(String(50), nullable=False, index=True)
+    notes: Mapped[str] = mapped_column(Text, nullable=False)
+    action_date: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    actor_id: Mapped[Optional[UUID]] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    document_id: Mapped[Optional[UUID]] = mapped_column(PGUUID(as_uuid=True), nullable=True)
+    outcome: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+
+
+class HeadcountPlan(TenantBaseModel):
+    __tablename__ = "hr_headcount_plans"
+    __table_args__ = (
+        CheckConstraint(
+            f"status IN ({HEADCOUNT_PLAN_STATUSES})", name="ck_hr_headcount_plans_status"
+        ),
+    )
+
+    title: Mapped[str] = mapped_column(String(180), nullable=False)
+    department_id: Mapped[Optional[UUID]] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("hr_departments.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    position_code: Mapped[Optional[str]] = mapped_column(String(60), nullable=True, index=True)
+    financial_year: Mapped[str] = mapped_column(String(12), nullable=False, index=True)
+    planned_headcount: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    current_headcount: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    budget_amount: Mapped[Optional[Decimal]] = mapped_column(Numeric(14, 2), nullable=True)
+    status: Mapped[str] = mapped_column(String(20), default="draft", nullable=False, index=True)
+    owner_id: Mapped[Optional[UUID]] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    approved_by_id: Mapped[Optional[UUID]] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    approved_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+
+
+class SuccessionPlan(TenantBaseModel):
+    __tablename__ = "hr_succession_plans"
+    __table_args__ = (
+        CheckConstraint(
+            f"status IN ({SUCCESSION_PLAN_STATUSES})", name="ck_hr_succession_plans_status"
+        ),
+    )
+
+    position_id: Mapped[Optional[UUID]] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("hr_positions.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    position_code: Mapped[Optional[str]] = mapped_column(String(60), nullable=True, index=True)
+    incumbent_employee_id: Mapped[Optional[UUID]] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("hr_employees.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    criticality: Mapped[str] = mapped_column(String(20), default="medium", nullable=False, index=True)
+    status: Mapped[str] = mapped_column(String(20), default="draft", nullable=False, index=True)
+    notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    approved_by_id: Mapped[Optional[UUID]] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    approved_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+
+
+class SuccessionCandidate(TenantBaseModel):
+    __tablename__ = "hr_succession_candidates"
+    __table_args__ = (
+        UniqueConstraint(
+            "tenant_id", "plan_id", "employee_id", name="uq_hr_succession_candidates_plan_employee"
+        ),
+    )
+
+    plan_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("hr_succession_plans.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    employee_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("hr_employees.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    readiness: Mapped[str] = mapped_column(String(20), default="1_year", nullable=False, index=True)
+    rating: Mapped[Optional[Decimal]] = mapped_column(Numeric(3, 2), nullable=True)
+    development_notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    status: Mapped[str] = mapped_column(String(20), default="active", nullable=False, index=True)
+    version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+
+
+class CompensationBenchmark(TenantBaseModel):
+    __tablename__ = "hr_compensation_benchmarks"
+    __table_args__ = (
+        CheckConstraint(
+            f"status IN ({BENCHMARK_STATUSES})", name="ck_hr_compensation_benchmarks_status"
+        ),
+    )
+
+    job_family: Mapped[str] = mapped_column(String(80), nullable=False, index=True)
+    grade: Mapped[Optional[str]] = mapped_column(String(40), nullable=True, index=True)
+    location: Mapped[Optional[str]] = mapped_column(String(160), nullable=True, index=True)
+    source: Mapped[Optional[str]] = mapped_column(String(160), nullable=True)
+    currency: Mapped[str] = mapped_column(String(10), default="INR", nullable=False)
+    p25: Mapped[Optional[Decimal]] = mapped_column(Numeric(14, 2), nullable=True)
+    p50: Mapped[Optional[Decimal]] = mapped_column(Numeric(14, 2), nullable=True)
+    p75: Mapped[Optional[Decimal]] = mapped_column(Numeric(14, 2), nullable=True)
+    p90: Mapped[Optional[Decimal]] = mapped_column(Numeric(14, 2), nullable=True)
+    effective_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True, index=True)
+    status: Mapped[str] = mapped_column(String(20), default="active", nullable=False, index=True)
+    notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)

@@ -32,6 +32,7 @@ const TAX_DECLARATION_FIELDS = [
   ['other_deductions', 'Other deductions'],
   ['previous_employer_tds', 'Previous employer TDS'],
 ]
+const CLAIM_TYPES = ['travel', 'food', 'medical', 'communication', 'other']
 const isoToday = () => new Date().toISOString().slice(0, 10)
 const isoDateTimeLocal = () => new Date(Date.now() + 86400000).toISOString().slice(0, 16)
 
@@ -102,6 +103,12 @@ export function EssPage() {
   const [taxYear, setTaxYear] = useState('2026-27')
   const [taxForm, setTaxForm] = useState({ regime: 'new', declaration: {}, proofs: '', extra: '' })
   const [taxSaving, setTaxSaving] = useState(false)
+  const [goals, setGoals] = useState([])
+  const [learning, setLearning] = useState([])
+  const [benefits, setBenefits] = useState([])
+  const [reimbursements, setReimbursements] = useState([])
+  const [claimOpen, setClaimOpen] = useState(false)
+  const [claimForm, setClaimForm] = useState({ claim_type: 'travel', amount: '', expense_date: isoToday(), description: '' })
 
   const hydrateTax = (row) => {
     if (!row) {
@@ -205,6 +212,10 @@ export function EssPage() {
         setBalances([])
         setLeaves([])
         setAttendance([])
+        setGoals([])
+        setLearning([])
+        setBenefits([])
+        setReimbursements([])
         return
       }
       setProfile(me)
@@ -217,17 +228,25 @@ export function EssPage() {
         blood_group: me.blood_group ?? '',
         nationality: me.nationality ?? '',
       })
-      const [payResponse, balanceResponse, leaveResponse, attendanceResponse, taxResponse] = await Promise.all([
+      const [payResponse, balanceResponse, leaveResponse, attendanceResponse, taxResponse, goalResponse, learningResponse, benefitResponse, reimbursementResponse] = await Promise.all([
         api.get('/hr/ess/payslips', { params: { size: 100 } }),
         api.get('/hr/ess/leave-balances', { params: { size: 100 } }),
         api.get('/hr/ess/leave-requests', { params: { size: 100 } }),
         api.get('/hr/ess/attendance', { params: { size: 100 } }),
         api.get('/hr/ess/tax-declarations'),
+        api.get('/hr/ess/goals'),
+        api.get('/hr/ess/learning'),
+        api.get('/hr/ess/benefits'),
+        api.get('/hr/ess/reimbursements', { params: { size: 100 } }),
       ])
       setPayslips(payResponse.data.items ?? [])
       setBalances(balanceResponse.data.items ?? [])
       setLeaves(leaveResponse.data.items ?? [])
       setAttendance(attendanceResponse.data.items ?? [])
+      setGoals(goalResponse.data.items ?? [])
+      setLearning(learningResponse.data.items ?? [])
+      setBenefits(benefitResponse.data.items ?? [])
+      setReimbursements(reimbursementResponse.data.items ?? [])
       const declarations = taxResponse.data.items ?? []
       setTaxDeclarations(declarations)
       const yearRow = declarations.find((row) => row.financial_year === taxYear)
@@ -287,6 +306,26 @@ export function EssPage() {
     }
   }
 
+  const submitClaim = async () => {
+    setSaving(true)
+    try {
+      await api.post('/hr/ess/reimbursements', {
+        claim_type: claimForm.claim_type,
+        amount: claimForm.amount,
+        expense_date: claimForm.expense_date,
+        description: claimForm.description,
+      })
+      toast.success('Reimbursement submitted', 'Your claim was sent to HR for review.')
+      setClaimOpen(false)
+      setClaimForm({ claim_type: 'travel', amount: '', expense_date: isoToday(), description: '' })
+      await load()
+    } catch (requestError) {
+      toast.error('Could not submit reimbursement', apiErrorMessage(requestError))
+    } finally {
+      setSaving(false)
+    }
+  }
+
   const loadForm16 = async () => {
     try {
       const response = await api.get(`/hr/ess/form16/${form16Year}`)
@@ -319,6 +358,7 @@ export function EssPage() {
     { id: 'leave', label: 'Leave' },
     { id: 'attendance', label: 'Attendance' },
     { id: 'tax', label: 'Tax & declarations' },
+    { id: 'growth', label: 'Growth & benefits' },
   ]
   const currentTaxDeclaration = taxDeclarations.find((row) => row.financial_year === taxYear) ?? null
   const taxLocked = ['submitted', 'verified'].includes(currentTaxDeclaration?.status)
@@ -502,6 +542,68 @@ export function EssPage() {
           </div>
         </div>
       )}
+      {tab === 'growth' && (
+        <div className="space-y-4">
+          <section>
+            <h2 className="mb-2 text-sm font-semibold">My goals ({goals.length})</h2>
+            <SimpleTable
+              rows={goals}
+              empty="No goals have been assigned to you yet."
+              columns={[
+                { key: 'title', label: 'Goal', render: (row) => <Primary title={row.title} subtitle={row.goal_type} /> },
+                { key: 'progress', label: 'Progress', render: (row) => <Qty value={row.progress} /> },
+                { key: 'due_date', label: 'Due', render: (row) => dateLabel(row.due_date) },
+                { key: 'status', label: 'Status', render: (row) => <Status value={row.status} /> },
+              ]}
+            />
+          </section>
+          <section>
+            <h2 className="mb-2 text-sm font-semibold">My learning ({learning.length})</h2>
+            <SimpleTable
+              rows={learning}
+              empty="No courses have been assigned to you."
+              columns={[
+                { key: 'course_id', label: 'Course', render: (row) => <span className="font-mono text-xs">{row.course_id?.slice(0, 8) ?? '—'}</span> },
+                { key: 'progress', label: 'Progress', render: (row) => <Qty value={row.progress} /> },
+                { key: 'due_date', label: 'Due', render: (row) => dateLabel(row.due_date) },
+                { key: 'status', label: 'Status', render: (row) => <Status value={row.status} /> },
+                { key: 'completed_at', label: 'Completed', render: (row) => dateLabel(row.completed_at) },
+              ]}
+            />
+          </section>
+          <section>
+            <h2 className="mb-2 text-sm font-semibold">My benefits ({benefits.length})</h2>
+            <SimpleTable
+              rows={benefits}
+              empty="No benefit enrollments yet."
+              columns={[
+                { key: 'plan_id', label: 'Plan', render: (row) => <span className="font-mono text-xs">{row.plan_id?.slice(0, 8) ?? '—'}</span> },
+                { key: 'coverage_start', label: 'Coverage from', render: (row) => dateLabel(row.coverage_start) },
+                { key: 'coverage_end', label: 'Coverage to', render: (row) => dateLabel(row.coverage_end) },
+                { key: 'employee_contribution', label: 'Employee contribution', render: (row) => <Money value={row.employee_contribution} /> },
+                { key: 'status', label: 'Status', render: (row) => <Status value={row.status} /> },
+              ]}
+            />
+          </section>
+          <section>
+            <div className="mb-2 flex items-center justify-between gap-2">
+              <h2 className="text-sm font-semibold">My reimbursements ({reimbursements.length})</h2>
+              <button type="button" className="btn-primary" onClick={() => setClaimOpen(true)}>New reimbursement claim</button>
+            </div>
+            <SimpleTable
+              rows={reimbursements}
+              empty="No reimbursement claims submitted yet."
+              columns={[
+                { key: 'claim_type', label: 'Type', render: (row) => <TypeBadge value={row.claim_type} /> },
+                { key: 'amount', label: 'Amount', render: (row) => <Money value={row.amount} /> },
+                { key: 'expense_date', label: 'Expense date', render: (row) => dateLabel(row.expense_date) },
+                { key: 'description', label: 'Description', render: (row) => row.description || '—' },
+                { key: 'status', label: 'Status', render: (row) => <Status value={row.status} /> },
+              ]}
+            />
+          </section>
+        </div>
+      )}
       <Modal
         open={leaveOpen}
         onClose={() => !saving && setLeaveOpen(false)}
@@ -519,6 +621,25 @@ export function EssPage() {
           <label className="text-xs font-semibold text-ink-soft">Start date<input type="date" className="input mt-1.5" value={leaveForm.start_date} onChange={(event) => setLeaveForm((current) => ({ ...current, start_date: event.target.value }))} /></label>
           <label className="text-xs font-semibold text-ink-soft">End date<input type="date" className="input mt-1.5" value={leaveForm.end_date} onChange={(event) => setLeaveForm((current) => ({ ...current, end_date: event.target.value }))} /></label>
           <label className="text-xs font-semibold text-ink-soft sm:col-span-2">Reason<textarea className="input mt-1.5" value={leaveForm.reason} onChange={(event) => setLeaveForm((current) => ({ ...current, reason: event.target.value }))} /></label>
+        </div>
+      </Modal>
+      <Modal
+        open={claimOpen}
+        onClose={() => !saving && setClaimOpen(false)}
+        title="New reimbursement claim"
+        size="sm"
+        footer={
+          <>
+            <button type="button" className="btn-secondary" onClick={() => setClaimOpen(false)} disabled={saving}>Cancel</button>
+            <button type="button" className="btn-primary" onClick={submitClaim} disabled={saving}>{saving && <Spinner className="h-4 w-4" />}Submit</button>
+          </>
+        }
+      >
+        <div className="grid gap-4 sm:grid-cols-2">
+          <label className="text-xs font-semibold text-ink-soft">Claim type<select className="input mt-1.5" value={claimForm.claim_type} onChange={(event) => setClaimForm((current) => ({ ...current, claim_type: event.target.value }))}>{CLAIM_TYPES.map((type) => <option key={type} value={type}>{type}</option>)}</select></label>
+          <label className="text-xs font-semibold text-ink-soft">Amount<input type="number" min="0" step="0.01" className="input mt-1.5" value={claimForm.amount} onChange={(event) => setClaimForm((current) => ({ ...current, amount: event.target.value }))} /></label>
+          <label className="text-xs font-semibold text-ink-soft">Expense date<input type="date" className="input mt-1.5" value={claimForm.expense_date} onChange={(event) => setClaimForm((current) => ({ ...current, expense_date: event.target.value }))} /></label>
+          <label className="text-xs font-semibold text-ink-soft sm:col-span-2">Description<textarea className="input mt-1.5" value={claimForm.description} onChange={(event) => setClaimForm((current) => ({ ...current, description: event.target.value }))} /></label>
         </div>
       </Modal>
       <Modal open={Boolean(detail)} onClose={() => setDetail(null)} title="Payslip detail" size="md">

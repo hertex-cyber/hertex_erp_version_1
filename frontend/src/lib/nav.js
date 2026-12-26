@@ -288,6 +288,7 @@ const RAW_NAV_GROUPS = [
       { label: 'Statutory registers', to: '/hr/statutory-registers', icon: ShieldCheck, permission: 'hr.compliance.read' },
       { label: 'Statutory rules', to: '/hr/statutory-rules', icon: FileText, permission: 'hr.statutoryruleset.read' },
       { label: 'HR reports', to: '/hr/reports', icon: BarChart3, permission: 'hr.employee.read' },
+      { label: 'Enterprise HCM', to: '/hr/hcm', icon: Target, permission: 'hr.reviewcycle.read' },
       { label: 'HR outbox', to: '/hr/outbox', icon: ClipboardList, permission: 'hr.outbox.read' },
     ],
   },
