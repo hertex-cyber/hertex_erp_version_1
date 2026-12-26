@@ -28,6 +28,21 @@ test('navigation descriptors derive the correct module and feature keys', () => 
   assert.equal(featureForMenu('projects'), 'features.module.projects.enabled')
   assert.equal(describePath('/crm/companies/123').menu, 'crm')
   assert.equal(describePath('/settings/security').permission, null)
+  assert.equal(describePath('/settings/security').menu, null)
+})
+
+test('employee can open account security without settings module access', () => {
+  const employeeAuth = {
+    permissions: ['hr.ess.use'],
+    menus: ['dashboard', 'assistant', 'hr', 'projects'],
+    featureFlags: {},
+    can(code) { return this.permissions.includes(code) },
+    canMenu(key) { return this.menus.includes('*') || this.menus.includes(key) },
+    hasFeature() { return true },
+  }
+  assert.equal(canNavigate(describePath('/settings/security'), employeeAuth), true)
+  assert.equal(canNavigate(describePath('/hr/ess'), employeeAuth), true)
+  assert.equal(canNavigate(describePath('/hr/employees'), employeeAuth), false)
 })
 
 test('sales role cannot see or open restricted modules', () => {
@@ -100,4 +115,13 @@ test('brand surfaces use the supplied logo asset', () => {
     assert.doesNotMatch(read(path), />H</)
   }
   assert.match(read('../index.html'), /rel="icon".*logo-transparent-bg\.png/)
+})
+
+test('employee project timeline is routed, permissioned and API-wired', () => {
+  assert.match(read('../src/App.jsx'), /MyTimelinePage = lazy\(\(\) => import\('\.\/pages\/resources\/projects-timeline'\)/)
+  assert.match(read('../src/App.jsx'), /path="\/projects\/my-timeline" element=\{<Page><MyTimelinePage \/><\/Page>\}/)
+  assert.match(read('../src/lib/nav.js'), /label: 'My timeline', to: '\/projects\/my-timeline'.*permission: 'projects\.project\.read'/)
+  assert.match(read('../src/pages/resources/projects-timeline.jsx'), /api\.get\('\/projects\/my-timeline'\)/)
+  assert.equal(describePath('/projects/my-timeline').menu, 'projects')
+  assert.equal(describePath('/projects/my-timeline').permission, 'projects.project.read')
 })

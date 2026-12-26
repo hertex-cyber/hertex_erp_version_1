@@ -12,8 +12,11 @@ from app.modules.hr.models import (
     AttendanceException,
     AttendancePunch,
     Employee,
+    EmployeeRoster,
+    Holiday,
     LeaveRequest,
     PayrollRun,
+    Shift,
 )
 from app.modules.hr.outbox import enqueue_event
 from app.modules.hr.schemas import AttendanceReconcileRequest, EsslImportRequest, PunchCreate
@@ -139,8 +142,34 @@ async def reconcile_attendance(
             )
         )
         flags: dict[str, Any] = {}
+        roster = await db.scalar(
+            select(EmployeeRoster).where(
+                EmployeeRoster.tenant_id == user.tenant_id,
+                EmployeeRoster.employee_id == payload.employee_id,
+                EmployeeRoster.work_date == current,
+            )
+        )
+        holiday = await db.scalar(
+            select(Holiday).where(
+                Holiday.tenant_id == user.tenant_id,
+                Holiday.holiday_date == current,
+                Holiday.active.is_(True),
+                Holiday.location.in_(
+                    ("ALL", employee.work_location or "__none__", (roster.location if roster else None) or "__none__")
+                ),
+            )
+        )
+        is_non_working_day = bool(
+            holiday
+            or (roster is not None and (roster.is_holiday or roster.is_week_off))
+        )
         if not punches:
-            status = "leave" if leave else "absent"
+            if leave:
+                status = "leave"
+            elif is_non_working_day:
+                status = "holiday"
+            else:
+                status = "absent"
             first = last = None
             worked = 0
         else:
@@ -184,7 +213,15 @@ async def reconcile_attendance(
         summary.late_minutes = LATE_GRACE_MINUTES if flags.get("late") else 0
         summary.early_exit_minutes = LATE_GRACE_MINUTES if flags.get("early_exit") else 0
         summary.status = status
-        summary.shift_code = payload.shift_code
+        shift_code = payload.shift_code
+        if shift_code is None and roster is not None and roster.shift_id is not None:
+            shift_code = await db.scalar(
+                select(Shift.code).where(
+                    Shift.id == roster.shift_id,
+                    Shift.tenant_id == user.tenant_id,
+                )
+            )
+        summary.shift_code = shift_code
         summary.source = payload.source
         summary.exception_flags = flags or None
         summary.version = (summary.version or 0) + 1

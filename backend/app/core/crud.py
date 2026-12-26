@@ -80,6 +80,7 @@ class CRUDService:
         number_key: Optional[str] = None,
         immutable: bool = False,
         before_write: Optional[Callable[[dict[str, Any]], dict[str, Any]]] = None,
+        scope_filter: Optional[Callable[[AsyncSession, User, type[Any]], Awaitable[Any]]] = None,
     ):
         self.model = model
         self.search_fields = search_fields
@@ -91,6 +92,12 @@ class CRUDService:
         self.number_key = number_key
         self.immutable = immutable
         self.before_write = before_write
+        self.scope_filter = scope_filter
+
+    async def _scope_clause(self, db: AsyncSession, user: User) -> Any:
+        if self.scope_filter is None:
+            return None
+        return await self.scope_filter(db, user, self.model)
 
     def base_select(self, user: User) -> Select:
         stmt = select(self.model)
@@ -130,6 +137,9 @@ class CRUDService:
         )
         if self.load_options:
             stmt = stmt.options(*self.load_options)
+        clause = await self._scope_clause(db, user)
+        if clause is not None:
+            stmt = stmt.where(clause)
         obj = await db.scalar(stmt)
         if obj is None:
             raise NotFoundError(f"{self.model.__name__} not found")
@@ -148,6 +158,10 @@ class CRUDService:
     ) -> tuple[list[Any], int]:
         stmt = self.base_select(user)
         count_stmt = tenant_scoped(select(func.count()).select_from(self.model), self.model, user)
+        scope_clause = await self._scope_clause(db, user)
+        if scope_clause is not None:
+            stmt = stmt.where(scope_clause)
+            count_stmt = count_stmt.where(scope_clause)
 
         if self.soft_delete and hasattr(self.model, "is_active") and not include_inactive:
             stmt = stmt.where(self.model.is_active.is_(True))
@@ -177,11 +191,28 @@ class CRUDService:
         items = list((await db.scalars(stmt)).all())
         return items, total
 
+    def _clean_write_data(self, user: User, data: dict[str, Any], *, create: bool) -> dict[str, Any]:
+        cleaned = dict(data)
+        for field in (
+            "id",
+            "tenant_id",
+            "created_by_id",
+            "created_at",
+            "updated_at",
+            "version",
+            "is_active",
+        ):
+            cleaned.pop(field, None)
+        if hasattr(self.model, "tenant_id"):
+            cleaned["tenant_id"] = user.tenant_id
+        if hasattr(self.model, "created_by_id") and create:
+            cleaned["created_by_id"] = user.id
+        return cleaned
+
     async def create(self, db: AsyncSession, user: User, data: dict[str, Any]) -> Any:
-        if hasattr(self.model, "tenant_id") and "tenant_id" not in data:
-            data["tenant_id"] = user.tenant_id
-        if hasattr(self.model, "created_by_id") and "created_by_id" not in data:
-            data["created_by_id"] = user.id
+        data = self._clean_write_data(user, data, create=True)
+        if hasattr(self.model, "tenant_id") and data.get("tenant_id") is None:
+            raise ConflictError(f"{self.model.__name__} requires a tenant context")
         data = self.coerce_write_values(data)
         if self.before_write:
             data = self.before_write(data)
@@ -218,6 +249,7 @@ class CRUDService:
         if self.immutable:
             raise ForbiddenError(f"{self.model.__name__} records are immutable")
         obj = await self.get(db, user, item_id)
+        data = self._clean_write_data(user, data, create=False)
         data = self.coerce_write_values(data)
         if self.before_write:
             data = self.before_write(data)
@@ -263,6 +295,7 @@ def build_crud_router(
     delete_enabled: bool = True,
     immutable: bool = False,
     before_write: Optional[Callable[[dict[str, Any]], dict[str, Any]]] = None,
+    scope_filter: Optional[Callable[[AsyncSession, User, type[Any]], Awaitable[Any]]] = None,
     create_guard: Optional[Callable[[AsyncSession, User, dict[str, Any]], Awaitable[None]]] = None,
     update_guard: Optional[Callable[[AsyncSession, User, Any, dict[str, Any]], Awaitable[None]]] = None,
     delete_guard: Optional[Callable[[AsyncSession, User, Any], Awaitable[None]]] = None,
@@ -286,6 +319,7 @@ def build_crud_router(
         number_key=number_key,
         immutable=immutable,
         before_write=before_write,
+        scope_filter=scope_filter,
     )
 
     read_dep = require_permissions(f"{permission_prefix}.read")

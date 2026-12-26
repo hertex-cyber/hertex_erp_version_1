@@ -28,7 +28,7 @@ ROLE_MENU_TEMPLATES: dict[str, list[str]] = {
     "finance": ["dashboard", "assistant", "finance", "procurement", "projects", "settings"],
     "hr": ["dashboard", "assistant", "hr", "projects"],
     "projects": ["dashboard", "assistant", "projects", "hr", "finance"],
-    "team_member": ["dashboard", "assistant", "projects"],
+    "team_member": ["dashboard", "assistant", "hr", "projects"],
     "guest": ["dashboard", "projects"],
     "warehouse": ["dashboard", "assistant", "inventory", "warehouse", "procurement", "sales"],
     "marketing": ["dashboard", "assistant", "marketing", "crm"],
@@ -80,6 +80,9 @@ def menus_from_permissions(codes: set[str] | list[str]) -> list[str]:
 def effective_menus(user) -> list[str]:
     if user.is_superuser:
         return ["*"]
+    assigned = normalize_menu_keys(getattr(user, "menu_keys", None) or [])
+    if assigned:
+        return assigned
     explicit: list[str] = []
     for role in user.roles:
         if not role.is_active:

@@ -77,6 +77,7 @@ class UserRead(ORMModel):
     is_verified: bool
     last_login_at: Optional[datetime] = None
     created_at: datetime
+    menu_keys: list[str] = []
     roles: list[RoleRead] = []
 
 
@@ -86,6 +87,7 @@ class UserCreate(ORMModel):
     full_name: str = Field(min_length=1, max_length=200)
     phone: Optional[str] = None
     role_ids: list[UUID] = []
+    menu_keys: list[str] = []
     tenant_id: Optional[UUID] = None
     is_active: bool = True
 
@@ -96,6 +98,7 @@ class UserUpdate(ORMModel):
     avatar_url: Optional[str] = None
     is_active: Optional[bool] = None
     role_ids: Optional[list[UUID]] = None
+    menu_keys: Optional[list[str]] = None
 
 
 class AdminPasswordReset(ORMModel):

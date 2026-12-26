@@ -1516,10 +1516,16 @@ async def post_payroll_payment_journal(
     entry_date: date,
     amount: Decimal,
     payment_reference: str,
+    source_document_id: UUID | None = None,
+    source_document_type: str = "payroll_payment",
+    idempotency_key: str | None = None,
+    reference: str | None = None,
+    memo: str | None = None,
+    update_run: bool = True,
 ) -> JournalEntry:
     if payroll_run.tenant_id != user.tenant_id and not user.is_superuser:
         raise ValidationError("Payroll run belongs to a different tenant")
-    idempotency_key = f"payroll_run:{payroll_run.id}:pay:{payment_reference}"
+    idempotency_key = idempotency_key or f"payroll_run:{payroll_run.id}:pay:{payment_reference}"
     existing = await db.scalar(
         select(JournalEntry).where(
             JournalEntry.tenant_id == payroll_run.tenant_id,
@@ -1546,14 +1552,14 @@ async def post_payroll_payment_journal(
         created_by_id=user.id,
         entry_number=number,
         entry_date=entry_date,
-        reference=f"PAYROLL-PAYMENT:{payroll_run.period}:{payment_reference}",
-        memo=f"Payroll payment for {payroll_run.period}",
+        reference=reference or f"PAYROLL-PAYMENT:{payroll_run.period}:{payment_reference}",
+        memo=memo or f"Payroll payment for {payroll_run.period}",
         status="posted",
         posted_by_id=user.id,
         posted_at=datetime.now(timezone.utc),
         source_module="hr",
-        source_document_type="payroll_payment",
-        source_document_id=payroll_run.id,
+        source_document_type=source_document_type,
+        source_document_id=source_document_id or payroll_run.id,
         idempotency_key=idempotency_key,
     )
     db.add(entry)
@@ -1581,7 +1587,500 @@ async def post_payroll_payment_journal(
             ),
         ]
     )
-    payroll_run.payment_batch_id = payment_reference
+    if update_run:
+        payroll_run.payment_batch_id = payment_reference
+    await db.flush()
+    return entry
+
+
+async def post_payroll_adjustment_journal(
+    db: AsyncSession,
+    user: User,
+    payroll_run,
+    payslip,
+    *,
+    entry_date: date,
+    amount: Decimal,
+    reason: str,
+    idempotency_key: str,
+    source_document_id: UUID | None = None,
+) -> JournalEntry:
+    if payroll_run.tenant_id != user.tenant_id and not user.is_superuser:
+        raise ValidationError("Payroll run belongs to a different tenant")
+    existing = await db.scalar(
+        select(JournalEntry).where(
+            JournalEntry.tenant_id == payroll_run.tenant_id,
+            JournalEntry.idempotency_key == idempotency_key,
+        )
+    )
+    if existing is not None:
+        return existing
+    if (
+        not amount.is_finite()
+        or amount == 0
+        or abs(amount) >= Decimal("1000000000000")
+        or amount != amount.quantize(Decimal("0.01"))
+    ):
+        raise ValidationError("Payroll adjustment amount is invalid")
+    await ensure_period_open(db, payroll_run.tenant_id, entry_date)
+    salary_account = await _require_account(
+        db, payroll_run.tenant_id, SALARIES_EXPENSE, "salaries expense"
+    )
+    net_account = await _require_account(db, payroll_run.tenant_id, "2240", "net salaries payable")
+    number = await document_number(
+        db,
+        key="journal_entry",
+        prefix="JE",
+        tenant_id=payroll_run.tenant_id,
+        on_date=entry_date,
+        user=user,
+    )
+    entry = JournalEntry(
+        tenant_id=payroll_run.tenant_id,
+        created_by_id=user.id,
+        entry_number=number,
+        entry_date=entry_date,
+        reference=f"PAYROLL-ADJUSTMENT:{payroll_run.period}:{payslip.payslip_number}",
+        memo=f"Payroll correction for {payroll_run.period}: {reason}",
+        status="posted",
+        posted_by_id=user.id,
+        posted_at=datetime.now(timezone.utc),
+        source_module="hr",
+        source_document_type="payroll_adjustment",
+        source_document_id=source_document_id or payslip.id,
+        idempotency_key=idempotency_key,
+    )
+    db.add(entry)
+    await db.flush()
+    await commit_number(db, number, document_type="JournalEntry", document_id=entry.id, user=user)
+    absolute = abs(amount)
+    if amount > 0:
+        lines = [
+            (salary_account.id, f"Correction expense: {reason}", absolute, Decimal("0")),
+            (net_account.id, f"Correction payable: {reason}", Decimal("0"), absolute),
+        ]
+    else:
+        lines = [
+            (net_account.id, f"Correction payable reversal: {reason}", absolute, Decimal("0")),
+            (salary_account.id, f"Correction expense reversal: {reason}", Decimal("0"), absolute),
+        ]
+    db.add_all(
+        [
+            JournalLine(
+                tenant_id=payroll_run.tenant_id,
+                created_by_id=user.id,
+                journal_entry_id=entry.id,
+                account_id=account_id,
+                description=description,
+                debit=debit,
+                credit=credit,
+            )
+            for account_id, description, debit, credit in lines
+        ]
+    )
+    await db.flush()
+    return entry
+
+
+def _payslip_journal_amounts(payslip) -> tuple[Decimal, dict[str, Decimal]]:
+    employer = payslip.employer_contributions_json or {}
+    employee = payslip.employee_deductions_json or {}
+    employee_pf = Decimal(payslip.pf or 0)
+    employee_esi = Decimal(payslip.esi or 0)
+    employee_tds = Decimal(payslip.tds or 0)
+    employee_other = Decimal(payslip.other_deductions or 0)
+    employer_pf = Decimal(employer.get("employer_pf_eps", 0)) + Decimal(
+        employer.get("employer_pf_epf", 0)
+    )
+    employer_esi = Decimal(employer.get("employer_esi", 0))
+    gratuity = Decimal(employer.get("gratuity", 0))
+    bonus = Decimal(employer.get("bonus", 0))
+    if not employer_pf and employee.get("employer_pf_eps") is not None:
+        employer_pf = Decimal(employee.get("employer_pf_eps", 0))
+    gross = Decimal(payslip.gross or 0)
+    net = Decimal(payslip.net_payable or 0)
+    liabilities = {
+        "pf": employee_pf,
+        "esi": employee_esi,
+        "tds": employee_tds,
+        "professional_tax": employee_other,
+        "net": net,
+        "employer_pf": employer_pf,
+        "employer_esi": employer_esi,
+        "gratuity": gratuity,
+        "bonus": bonus,
+    }
+    return gross, liabilities
+
+
+async def _payslip_accrual_entry(
+    db: AsyncSession,
+    user: User,
+    payroll_run,
+    payslip,
+    *,
+    entry_date: date,
+    idempotency_key: str,
+    reference: str,
+    memo: str,
+    source_document_type: str = "payslip",
+    reverse: bool = False,
+) -> JournalEntry:
+    if payroll_run.tenant_id != user.tenant_id and not user.is_superuser:
+        raise ValidationError("Payroll run belongs to a different tenant")
+    existing = await db.scalar(
+        select(JournalEntry).where(
+            JournalEntry.tenant_id == payroll_run.tenant_id,
+            JournalEntry.idempotency_key == idempotency_key,
+        )
+    )
+    if existing is not None:
+        return existing
+    gross, liabilities = _payslip_journal_amounts(payslip)
+    if gross < 0 or Decimal(payslip.net_payable or 0) < 0 or any(v < 0 for v in liabilities.values()):
+        raise ValidationError("Payslip journal amounts must be non-negative")
+    await ensure_period_open(db, payroll_run.tenant_id, entry_date)
+    salary_account = await _require_account(
+        db, payroll_run.tenant_id, SALARIES_EXPENSE, "salaries expense"
+    )
+    accounts = {}
+    for key, amount in liabilities.items():
+        if amount == 0:
+            continue
+        code, label = PAYROLL_LIABILITIES[key]
+        accounts[key] = await _require_account(db, payroll_run.tenant_id, code, label)
+    number = await document_number(
+        db,
+        key="journal_entry",
+        prefix="JE",
+        tenant_id=payroll_run.tenant_id,
+        on_date=entry_date,
+        user=user,
+    )
+    entry = JournalEntry(
+        tenant_id=payroll_run.tenant_id,
+        created_by_id=user.id,
+        entry_number=number,
+        entry_date=entry_date,
+        reference=reference[:120],
+        memo=memo,
+        status="posted",
+        posted_by_id=user.id,
+        posted_at=datetime.now(timezone.utc),
+        source_module="hr",
+        source_document_type=source_document_type,
+        source_document_id=payslip.id,
+        idempotency_key=idempotency_key,
+    )
+    db.add(entry)
+    await db.flush()
+    await commit_number(db, number, document_type="JournalEntry", document_id=entry.id, user=user)
+    lines = []
+    employer_total = sum(
+        (
+            liabilities[key]
+            for key in ("employer_pf", "employer_esi", "gratuity", "bonus")
+        ),
+        Decimal("0"),
+    )
+    if not reverse:
+        lines.append(
+            JournalLine(
+                tenant_id=payroll_run.tenant_id,
+                created_by_id=user.id,
+                journal_entry_id=entry.id,
+                account_id=salary_account.id,
+                description=f"Salary expense {payslip.payslip_number}",
+                debit=gross + employer_total,
+                credit=Decimal("0"),
+            )
+        )
+        for key, amount in liabilities.items():
+            if amount == 0:
+                continue
+            lines.append(
+                JournalLine(
+                    tenant_id=payroll_run.tenant_id,
+                    created_by_id=user.id,
+                    journal_entry_id=entry.id,
+                    account_id=accounts[key].id,
+                    description=(
+                        "Net salaries payable" if key == "net" else f"{key.replace('_', ' ')} payable"
+                    ),
+                    debit=Decimal("0"),
+                    credit=amount,
+                )
+            )
+    else:
+        for key, amount in liabilities.items():
+            if amount == 0:
+                continue
+            lines.append(
+                JournalLine(
+                    tenant_id=payroll_run.tenant_id,
+                    created_by_id=user.id,
+                    journal_entry_id=entry.id,
+                    account_id=accounts[key].id,
+                    description=(
+                        "Net salaries payable reversal"
+                        if key == "net"
+                        else f"{key.replace('_', ' ')} payable reversal"
+                    ),
+                    debit=amount,
+                    credit=Decimal("0"),
+                )
+            )
+        lines.append(
+            JournalLine(
+                tenant_id=payroll_run.tenant_id,
+                created_by_id=user.id,
+                journal_entry_id=entry.id,
+                account_id=salary_account.id,
+                description=f"Salary expense reversal {payslip.payslip_number}",
+                debit=Decimal("0"),
+                credit=gross + employer_total,
+            )
+        )
+    db.add_all(lines)
+    await db.flush()
+    return entry
+
+
+async def post_payslip_accrual_journal(
+    db: AsyncSession, user: User, payroll_run, payslip, *, entry_date: date
+) -> JournalEntry:
+    return await _payslip_accrual_entry(
+        db,
+        user,
+        payroll_run,
+        payslip,
+        entry_date=entry_date,
+        idempotency_key=f"payslip_accrual:{payslip.id}",
+        reference=f"PAYSLIP:{payroll_run.period}:{payslip.payslip_number}",
+        memo=f"Payslip accrual for {payroll_run.period} ({payslip.payslip_number})",
+    )
+
+
+async def post_payslip_reversal_journal(
+    db: AsyncSession,
+    user: User,
+    payroll_run,
+    payslip,
+    *,
+    entry_date: date,
+    reason: str,
+    key_suffix: str,
+) -> JournalEntry:
+    return await _payslip_accrual_entry(
+        db,
+        user,
+        payroll_run,
+        payslip,
+        entry_date=entry_date,
+        idempotency_key=f"payslip_reversal:{payslip.id}:{key_suffix}",
+        reference=f"PAYSLIP-REVERSAL:{payroll_run.period}:{payslip.payslip_number}",
+        memo=f"Payslip reversal for {payroll_run.period}: {reason}",
+        source_document_type="payslip_reversal",
+        reverse=True,
+    )
+
+
+async def reverse_payroll_payment_journal(
+    db: AsyncSession,
+    user: User,
+    payroll_run,
+    payslip,
+    *,
+    entry_date: date,
+    amount: Decimal,
+    payment_reference: str,
+    key_suffix: str,
+) -> JournalEntry:
+    if payroll_run.tenant_id != user.tenant_id and not user.is_superuser:
+        raise ValidationError("Payroll run belongs to a different tenant")
+    idempotency_key = f"payslip_payment_reversal:{payslip.id}:{key_suffix}"
+    existing = await db.scalar(
+        select(JournalEntry).where(
+            JournalEntry.tenant_id == payroll_run.tenant_id,
+            JournalEntry.idempotency_key == idempotency_key,
+        )
+    )
+    if existing is not None:
+        return existing
+    if not amount.is_finite() or amount <= 0 or amount != amount.quantize(Decimal("0.01")):
+        raise ValidationError("Payment reversal amount is invalid")
+    await ensure_period_open(db, payroll_run.tenant_id, entry_date)
+    net_account = await _require_account(db, payroll_run.tenant_id, "2240", "net salaries payable")
+    cash_account = await _require_account(db, payroll_run.tenant_id, CASH, "cash")
+    number = await document_number(
+        db,
+        key="journal_entry",
+        prefix="JE",
+        tenant_id=payroll_run.tenant_id,
+        on_date=entry_date,
+        user=user,
+    )
+    entry = JournalEntry(
+        tenant_id=payroll_run.tenant_id,
+        created_by_id=user.id,
+        entry_number=number,
+        entry_date=entry_date,
+        reference=f"PAYROLL-PAYMENT-REVERSAL:{payroll_run.period}:{payslip.payslip_number}",
+        memo=f"Payroll payment reversal {payment_reference}",
+        status="posted",
+        posted_by_id=user.id,
+        posted_at=datetime.now(timezone.utc),
+        source_module="hr",
+        source_document_type="payroll_payment_reversal",
+        source_document_id=payroll_run.id,
+        idempotency_key=idempotency_key,
+    )
+    db.add(entry)
+    await db.flush()
+    await commit_number(db, number, document_type="JournalEntry", document_id=entry.id, user=user)
+    db.add_all(
+        [
+            JournalLine(
+                tenant_id=payroll_run.tenant_id,
+                created_by_id=user.id,
+                journal_entry_id=entry.id,
+                account_id=cash_account.id,
+                description=f"Payroll payment reversal {payment_reference}",
+                debit=amount,
+                credit=Decimal("0"),
+            ),
+            JournalLine(
+                tenant_id=payroll_run.tenant_id,
+                created_by_id=user.id,
+                journal_entry_id=entry.id,
+                account_id=net_account.id,
+                description=f"Net salaries payable restoration {payslip.payslip_number}",
+                debit=Decimal("0"),
+                credit=amount,
+            ),
+        ]
+    )
+    await db.flush()
+    return entry
+
+
+async def post_statutory_challan_journal(
+    db: AsyncSession,
+    user: User,
+    challan,
+    *,
+    entry_date: date,
+    liability_account_code: str,
+    payment_reference: str,
+    liability_components: dict[str, Decimal] | None = None,
+) -> JournalEntry:
+    if challan.tenant_id != user.tenant_id and not user.is_superuser:
+        raise ValidationError("Statutory challan belongs to a different tenant")
+    amount = Decimal(challan.amount or 0)
+    if not amount.is_finite() or amount <= 0 or amount != amount.quantize(Decimal("0.01")):
+        raise ValidationError("Challan payment amount is invalid")
+    reference = (payment_reference or "").strip()
+    if not reference:
+        raise ValidationError("Statutory challan payment reference is required")
+    idempotency_key = f"statutory_challan:{challan.id}:pay:{reference}"
+    existing = await db.scalar(
+        select(JournalEntry).where(
+            JournalEntry.tenant_id == challan.tenant_id,
+            JournalEntry.idempotency_key == idempotency_key,
+        )
+    )
+    if existing is not None:
+        return existing
+    await ensure_period_open(db, challan.tenant_id, entry_date)
+    liability_lines: list[tuple[Account, Decimal, str]] = []
+    if liability_components:
+        normalized: dict[str, Decimal] = {}
+        for component, value in liability_components.items():
+            component_amount = Decimal(value or 0)
+            if component_amount < 0 or component_amount != component_amount.quantize(Decimal("0.01")):
+                raise ValidationError("Statutory liability component amount is invalid")
+            if component_amount == 0:
+                continue
+            if component not in PAYROLL_LIABILITIES:
+                raise ValidationError(f"Unsupported statutory liability component: {component}")
+            normalized[component] = normalized.get(component, Decimal("0")) + component_amount
+        if sum(normalized.values(), Decimal("0")) != amount:
+            raise ValidationError("Statutory liability components must equal the challan amount")
+        for component, component_amount in normalized.items():
+            code, label = PAYROLL_LIABILITIES[component]
+            account = await _require_account(db, challan.tenant_id, code, label)
+            if account.account_type != "liability":
+                raise ValidationError(f"Statutory account ({code}) must be a liability account")
+            liability_lines.append(
+                (
+                    account,
+                    component_amount,
+                    f"{component.replace('_', ' ').title()} liability settlement",
+                )
+            )
+    else:
+        if liability_account_code not in PAYROLL_LIABILITIES:
+            raise ValidationError(
+                f"No statutory liability account configured for {challan.rule_type}"
+            )
+        code, label = PAYROLL_LIABILITIES[liability_account_code]
+        liability = await _require_account(db, challan.tenant_id, code, label)
+        if liability.account_type != "liability":
+            raise ValidationError(f"Statutory account ({code}) must be a liability account")
+        liability_lines.append(
+            (liability, amount, f"{challan.rule_type.upper()} liability settlement")
+        )
+    cash = await _require_account(db, challan.tenant_id, CASH, "cash")
+    number = await document_number(
+        db,
+        key="journal_entry",
+        prefix="JE",
+        tenant_id=challan.tenant_id,
+        on_date=entry_date,
+        user=user,
+    )
+    entry = JournalEntry(
+        tenant_id=challan.tenant_id,
+        created_by_id=user.id,
+        entry_number=number,
+        entry_date=entry_date,
+        reference=f"STATUTORY-PAYMENT:{challan.rule_type}:{challan.period}:{reference}",
+        memo=f"Statutory challan payment {challan.rule_type} {challan.period}",
+        status="posted",
+        posted_by_id=user.id,
+        posted_at=datetime.now(timezone.utc),
+        source_module="hr",
+        source_document_type="statutory_challan",
+        source_document_id=challan.id,
+        idempotency_key=idempotency_key,
+    )
+    db.add(entry)
+    await db.flush()
+    await commit_number(db, number, document_type="JournalEntry", document_id=entry.id, user=user)
+    lines = [
+        JournalLine(
+            tenant_id=challan.tenant_id,
+            created_by_id=user.id,
+            journal_entry_id=entry.id,
+            account_id=account.id,
+            description=description,
+            debit=component_amount,
+            credit=Decimal("0"),
+        )
+        for account, component_amount, description in liability_lines
+    ]
+    lines.append(
+        JournalLine(
+            tenant_id=challan.tenant_id,
+            created_by_id=user.id,
+            journal_entry_id=entry.id,
+            account_id=cash.id,
+            description=f"Statutory challan payment {reference}",
+            debit=Decimal("0"),
+            credit=amount,
+        )
+    )
+    db.add_all(lines)
     await db.flush()
     return entry
 

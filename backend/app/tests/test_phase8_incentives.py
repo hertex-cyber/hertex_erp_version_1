@@ -1,4 +1,4 @@
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from uuid import UUID, uuid4
 
@@ -310,7 +310,7 @@ async def test_duplicate_event_tiering_splits_cap_and_rounding(client, auth):
     assert amounts == [Decimal("50.00"), Decimal("50.01")]
     assert sum(amounts) == Decimal("100.01")
     assert all(row["currency"] == "INR" for row in rounding_rows)
-    assert date.fromisoformat(rounding_rows[0]["event_date"]) == today
+    assert date.fromisoformat(rounding_rows[0]["event_date"]) == datetime.now(timezone.utc).date()
 
 
 @pytest.mark.asyncio

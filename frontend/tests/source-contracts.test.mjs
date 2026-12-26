@@ -66,3 +66,151 @@ test('HR workflow screens call the canonical lifecycle endpoints', () => {
     assert.ok(source.includes(`'${step}'`), `missing workflow step: ${step}`)
   }
 })
+
+
+test('HR forms match backend workflow schemas', () => {
+  const source = read('../src/pages/resources/hr.jsx')
+  for (const enumValue of [
+    'draft',
+    'active',
+    'inactive',
+    'on_leave',
+    'notice_period',
+    'exited',
+    'consumed',
+    'cancelled',
+  ]) {
+    assert.ok(source.includes(`'${enumValue}'`), `missing HR status enum: ${enumValue}`)
+  }
+  assert.ok(source.includes('payment_reference'))
+  assert.ok(source.includes("api.post(`/hr/leave-requests/${row.id}/${step}`, body ?? {})"))
+  assert.ok(source.includes('/hr/employees/${row.id}/${step}'))
+  assert.ok(source.includes('budget_min'))
+  assert.ok(source.includes('budget_max'))
+  assert.ok(!source.includes('budget_amount'))
+  assert.ok(!source.includes("reason: ''"))
+  assert.ok(source.includes("rule_set_id"))
+})
+
+
+test('HR compliance, statutory rules and outbox screens are wired to canonical APIs', () => {
+  const source = read('../src/pages/resources/hr.jsx')
+  const app = read('../src/App.jsx')
+  const nav = read('../src/lib/nav.js')
+  for (const route of ['/hr/compliance', '/hr/statutory-rules', '/hr/outbox']) {
+    assert.ok(app.includes(`path="${route}"`), `missing route: ${route}`)
+  }
+  assert.ok(nav.includes("to: '/hr/compliance'"))
+  assert.ok(nav.includes("to: '/hr/statutory-rules'"))
+  assert.ok(nav.includes("to: '/hr/outbox'"))
+  for (const endpoint of [
+    '/hr/compliance/reports/generate',
+    '/hr/compliance/reports/${report.id}/file',
+    '/hr/compliance/challans',
+    '/hr/compliance/challans/${row.id}/pay',
+    '/hr/compliance/calendar',
+    '/hr/statutory-rule-sets/${row.id}/activate',
+    '/hr/outbox/dispatch',
+    '/hr/outbox/${row.id}/retry',
+  ]) {
+    assert.ok(source.includes(endpoint), `missing HR endpoint: ${endpoint}`)
+  }
+})
+
+test('HR enterprise extension routes, ESS/MSS and reports are navigable', () => {
+  const app = read('../src/App.jsx')
+  const nav = read('../src/lib/nav.js')
+  for (const route of [
+    '/hr/employees/:id',
+    '/hr/shifts',
+    '/hr/leave-admin',
+    '/hr/recruitment-ops',
+    '/hr/statutory-registers',
+    '/hr/reports',
+    '/hr/ess',
+    '/hr/mss',
+    '/careers',
+  ]) {
+    assert.ok(app.includes(`path="${route}"`), `missing route: ${route}`)
+  }
+  for (const item of [
+    "to: '/hr/ess', icon: UserRound, permission: 'hr.ess.use'",
+    "to: '/hr/mss', icon: Users, permission: 'hr.mss.use'",
+    "to: '/hr/shifts', icon: CalendarCheck, permission: 'hr.attendance.read'",
+    "to: '/hr/leave-admin', icon: CalendarDays, permission: 'hr.leavepolicy.read'",
+    "to: '/hr/recruitment-ops', icon: BriefcaseBusiness, permission: 'hr.recruitment.read'",
+    "to: '/hr/statutory-registers', icon: ShieldCheck, permission: 'hr.compliance.read'",
+    "to: '/hr/reports', icon: BarChart3, permission: 'hr.employee.read'",
+  ]) {
+    assert.ok(nav.includes(item), `missing nav item: ${item}`)
+  }
+})
+
+test('HR employee, time, leave, payroll and statutory extension APIs are wired', () => {
+  const workspace = read('../src/pages/resources/hr-workspace.jsx')
+  const hr = read('../src/pages/resources/hr.jsx')
+  const source = `${workspace}\n${hr}`
+  for (const endpoint of [
+    '/hr/employees/${id}/movements',
+    '/hr/employees/${id}/documents',
+    '/hr/employees/${id}/exit-settlements',
+    '/hr/employees/${id}/provision-user',
+    '/hr/employees/${id}/rehire',
+    '/hr/employee-documents/${row.id}/verify',
+    '/hr/exit-settlements/${row.id}/approve',
+    '/hr/exit-settlements/${row.id}/pay',
+    '/hr/shifts',
+    '/hr/holidays',
+    '/hr/attendance/rosters',
+    '/hr/attendance/comp-off-credits',
+    '/hr/attendance/regularize',
+    '/hr/attendance/exceptions',
+    '/hr/leave-policies',
+    '/hr/leave-balances',
+    '/hr/leave-ledger',
+    '/hr/leave-encashments',
+    '/hr/leave-carry-forward',
+    '/hr/leave-calendar',
+    '/hr/payroll-runs/${row.id}/bank-export',
+    '/hr/payroll-runs/${row.id}/remittance',
+    '/hr/payroll-runs/${row.id}/cost-center-allocation',
+    '/hr/payslips/${row.id}/detail',
+    '/hr/payslips/${row.id}/export',
+    '/hr/statutory/registers/',
+    '/hr/compliance/form16/',
+    '/hr/statutory/gratuity/',
+    '/hr/reports/',
+    '/hr/analytics/adverse-impact',
+  ]) {
+    assert.ok(source.includes(endpoint), `missing extension endpoint: ${endpoint}`)
+  }
+})
+
+test('ESS, MSS and recruitment operations cover the enterprise workflows', () => {
+  const talent = read('../src/pages/resources/hr-talent.jsx')
+  for (const endpoint of [
+    '/hr/ess/me',
+    '/hr/ess/payslips',
+    '/hr/ess/leave-requests',
+    '/hr/ess/attendance',
+    '/hr/ess/form16/',
+    '/hr/mss/team',
+    '/hr/mss/approvals',
+    '/hr/mss/leave-requests/',
+    '/hr/mss/attendance-exceptions',
+    '/hr/job-postings/',
+    '/hr/candidates/',
+    '/consent',
+    '/talent-pool',
+    '/duplicates',
+    '/fit-score',
+    '/hr/applications/',
+    '/hr/interviews/',
+    '/hr/interviews/conflicts',
+    '/hr/offers/',
+    '/expiring',
+    '/hr/careers/',
+  ]) {
+    assert.ok(talent.includes(endpoint), `missing recruitment/ESS endpoint: ${endpoint}`)
+  }
+})

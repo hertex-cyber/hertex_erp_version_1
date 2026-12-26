@@ -112,6 +112,7 @@ class User(BaseModel):
     locked_until: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     password_changed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     password_history: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
+    menu_keys: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
 
     tenant: Mapped[Optional[Tenant]] = relationship(back_populates="users", lazy="selectin")
     roles: Mapped[list[Role]] = relationship(

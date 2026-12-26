@@ -1,31 +1,100 @@
+import sqlalchemy as sa
 from datetime import date, datetime, time
 from decimal import Decimal
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 from uuid import UUID
 
-from pydantic import ConfigDict, Field, field_validator
+from pydantic import ConfigDict, Field, create_model, field_validator, model_validator
 
 from app.core.schemas import ORMModel
 
+PROTECTED_WRITE_FIELDS = frozenset(
+    {
+        "id",
+        "tenant_id",
+        "created_by_id",
+        "created_at",
+        "updated_at",
+        "version",
+        "is_active",
+    }
+)
+
 
 class HRRecordBase(ORMModel):
-    model_config = ConfigDict(from_attributes=True, extra="allow")
+    model_config = ConfigDict(from_attributes=True, extra="ignore")
 
 
 class HRRecordCreate(HRRecordBase):
-    pass
+    model_config = ConfigDict(from_attributes=True, extra="forbid")
 
 
 class HRRecordUpdate(HRRecordBase):
-    pass
+    model_config = ConfigDict(from_attributes=True, extra="forbid")
 
 
 class HRRecordRead(HRRecordBase):
+    model_config = ConfigDict(from_attributes=True, extra="allow")
     id: UUID
     number: Optional[str] = None
     status: Optional[str] = None
     created_at: datetime
     updated_at: datetime
+
+    @model_validator(mode="before")
+    @classmethod
+    def _collect_orm_fields(cls, value: Any) -> Any:
+        if hasattr(value, "__table__"):
+            data: dict[str, Any] = {}
+            for column in value.__table__.columns:
+                if column.name in ("tenant_id", "created_by_id"):
+                    continue
+                data[column.name] = getattr(value, column.name, None)
+            mapper = getattr(value, "__mapper__", None)
+            if mapper is not None:
+                for relationship in mapper.relationships:
+                    if relationship.key in getattr(value, "__dict__", {}):
+                        data[relationship.key] = getattr(value, relationship.key)
+            return data
+        return value
+
+
+def _python_type(column: Any) -> Any:
+    column_type = column.type
+    if isinstance(column_type, sa.JSON):
+        return Any
+    try:
+        return column_type.python_type
+    except (AttributeError, NotImplementedError):
+        return Any
+
+
+def strict_model_schema(
+    model: type[Any],
+    *,
+    exclude: tuple[str, ...] = (),
+    name: str | None = None,
+    partial: bool = True,
+) -> type[Any]:
+    """Build a strict write schema from model columns, never exposing workflow/audit fields."""
+    excluded = set(PROTECTED_WRITE_FIELDS) | set(exclude)
+    fields: dict[str, tuple[Any, Any]] = {}
+    table = model.__table__  # type: ignore[attr-defined]
+    for column in table.columns:
+        if column.name in excluded:
+            continue
+        annotation = _python_type(column)
+        auto_default = column.default is not None or column.server_default is not None
+        if partial or column.nullable or column.primary_key or auto_default:
+            fields[column.name] = (Optional[annotation], None)
+        else:
+            fields[column.name] = (annotation, ...)
+    schema_name = name or f"{model.__name__}Strict{'Update' if partial else 'Create'}"
+    return create_model(
+        schema_name,
+        __config__=ConfigDict(extra="forbid", from_attributes=True),
+        **fields,
+    )
 
 
 class DepartmentBase(ORMModel):
@@ -63,6 +132,8 @@ class DepartmentRead(ORMModel):
 
 
 class EmployeeBase(ORMModel):
+    model_config = ConfigDict(extra="forbid")
+
     employee_code: str = Field(min_length=1, max_length=50)
     first_name: str = Field(min_length=1, max_length=120)
     last_name: str = ""
@@ -83,13 +154,22 @@ class EmployeeBase(ORMModel):
     esic_number: Optional[str] = None
     aadhaar_last4: Optional[str] = None
     address: Optional[str] = None
-    status: str = "active"
+    status: Literal["draft", "active"] = "draft"
     tax_regime: str = "not_declared"
     pf_eligible: bool = True
     esi_eligible: bool = True
     pf_state: Optional[str] = None
     pt_state: Optional[str] = None
     pt_registration_number: Optional[str] = None
+    reporting_manager_id: Optional[UUID] = None
+    position_code: Optional[str] = None
+    grade: Optional[str] = None
+    work_location: Optional[str] = None
+    legal_entity: Optional[str] = None
+    cost_center_code: Optional[str] = None
+    probation_end_date: Optional[date] = None
+    emergency_contact_name: Optional[str] = None
+    emergency_contact_phone: Optional[str] = None
 
 
 class EmployeeCreate(EmployeeBase):
@@ -97,6 +177,8 @@ class EmployeeCreate(EmployeeBase):
 
 
 class EmployeeUpdate(ORMModel):
+    model_config = ConfigDict(extra="forbid")
+
     employee_code: Optional[str] = None
     first_name: Optional[str] = None
     last_name: Optional[str] = None
@@ -109,7 +191,6 @@ class EmployeeUpdate(ORMModel):
     date_of_birth: Optional[date] = None
     date_of_exit: Optional[date] = None
     employment_type: Optional[str] = None
-    salary: Optional[Decimal] = None
     bank_account: Optional[str] = None
     pan_number: Optional[str] = None
     uan_number: Optional[str] = None
@@ -117,8 +198,6 @@ class EmployeeUpdate(ORMModel):
     esic_number: Optional[str] = None
     aadhaar_last4: Optional[str] = None
     address: Optional[str] = None
-    status: Optional[str] = None
-    is_active: Optional[bool] = None
     tax_regime: Optional[str] = None
     pf_eligible: Optional[bool] = None
     esi_eligible: Optional[bool] = None
@@ -129,6 +208,16 @@ class EmployeeUpdate(ORMModel):
     exit_type: Optional[str] = None
     rehire_eligible: Optional[bool] = None
     notice_period_days: Optional[int] = None
+    reporting_manager_id: Optional[UUID] = None
+    position_code: Optional[str] = None
+    grade: Optional[str] = None
+    work_location: Optional[str] = None
+    legal_entity: Optional[str] = None
+    cost_center_code: Optional[str] = None
+    probation_end_date: Optional[date] = None
+    confirmation_date: Optional[date] = None
+    emergency_contact_name: Optional[str] = None
+    emergency_contact_phone: Optional[str] = None
 
 
 class EmployeeExitRequest(ORMModel):
@@ -136,6 +225,20 @@ class EmployeeExitRequest(ORMModel):
     exit_reason: Optional[str] = None
     exit_type: Optional[str] = None
     rehire_eligible: Optional[bool] = None
+
+
+class EmployeeLifecycleRequest(ORMModel):
+    effective_date: Optional[date] = None
+    reason: Optional[str] = None
+    notes: Optional[str] = None
+
+
+class EmployeeCompensationRequest(ORMModel):
+    effective_from: date
+    gross_monthly: Decimal = Field(ge=0)
+    component_amounts_json: dict[str, Any] = Field(default_factory=dict)
+    currency: str = Field(default="INR", min_length=3, max_length=3)
+    reason: Optional[str] = None
 
 
 class EmployeeStatutoryIdsUpdate(ORMModel):
@@ -158,13 +261,23 @@ class EmployeeRead(ORMModel):
     employee_code: str
     first_name: str
     last_name: str
+    middle_name: Optional[str] = None
     email: Optional[str] = None
     phone: Optional[str] = None
     designation: Optional[str] = None
     department_id: Optional[UUID] = None
     date_of_joining: Optional[date] = None
+    date_of_birth: Optional[date] = None
     date_of_exit: Optional[date] = None
     employment_type: str
+    gender: Optional[str] = None
+    marital_status: Optional[str] = None
+    blood_group: Optional[str] = None
+    nationality: Optional[str] = None
+    address: Optional[str] = None
+    exit_reason: Optional[str] = None
+    exit_type: Optional[str] = None
+    pt_registration_number: Optional[str] = None
     salary: Optional[Decimal] = None
     status: str
     is_active: bool
@@ -179,6 +292,19 @@ class EmployeeRead(ORMModel):
     uan_number: Optional[str] = None
     pf_number: Optional[str] = None
     esic_number: Optional[str] = None
+    reporting_manager_id: Optional[UUID] = None
+    position_code: Optional[str] = None
+    grade: Optional[str] = None
+    work_location: Optional[str] = None
+    legal_entity: Optional[str] = None
+    cost_center_code: Optional[str] = None
+    probation_end_date: Optional[date] = None
+    confirmation_date: Optional[date] = None
+    emergency_contact_name: Optional[str] = None
+    emergency_contact_phone: Optional[str] = None
+    notice_period_days: Optional[int] = None
+    rehire_eligible: Optional[bool] = None
+    user_id: Optional[UUID] = None
     version: Optional[int] = None
     created_at: datetime
     department: Optional[DepartmentRead] = None
@@ -270,16 +396,18 @@ class AttendanceExceptionResolveRequest(ORMModel):
 
 
 class LeaveBase(ORMModel):
+    model_config = ConfigDict(extra="forbid")
+
     employee_id: UUID
     leave_type: str = "casual"
     start_date: date
     end_date: date
-    days: Decimal = Decimal("1")
+    days: Optional[Decimal] = None
     reason: Optional[str] = None
-    status: str = "draft"
+    status: Literal["draft", "pending"] = "draft"
     policy_id: Optional[UUID] = None
     is_half_day: bool = False
-    half_day_part: Optional[str] = None
+    half_day_part: Optional[Literal["first_half", "second_half"]] = None
     attachment_document_id: Optional[UUID] = None
 
 
@@ -288,17 +416,16 @@ class LeaveCreate(LeaveBase):
 
 
 class LeaveUpdate(ORMModel):
+    model_config = ConfigDict(extra="forbid")
+
     leave_type: Optional[str] = None
     start_date: Optional[date] = None
     end_date: Optional[date] = None
-    days: Optional[Decimal] = None
     reason: Optional[str] = None
-    status: Optional[str] = None
     policy_id: Optional[UUID] = None
     is_half_day: Optional[bool] = None
-    half_day_part: Optional[str] = None
+    half_day_part: Optional[Literal["first_half", "second_half"]] = None
     attachment_document_id: Optional[UUID] = None
-    is_active: Optional[bool] = None
 
 
 class LeaveRead(ORMModel):
@@ -332,11 +459,165 @@ class LeaveBalanceAdjustRequest(ORMModel):
     notes: Optional[str] = None
 
 
+class EmployeeRehireRequest(ORMModel):
+    reason: Optional[str] = None
+    effective_date: Optional[date] = None
+    designation: Optional[str] = None
+    department_id: Optional[UUID] = None
+
+
+class EmployeeMovementCreate(ORMModel):
+    model_config = ConfigDict(extra="forbid")
+
+    movement_type: Literal["transfer", "promotion", "confirmation", "salary_revision", "rehire"]
+    effective_date: date
+    to_department_id: Optional[UUID] = None
+    to_designation: Optional[str] = None
+    to_grade: Optional[str] = None
+    to_manager_id: Optional[UUID] = None
+    new_salary: Optional[Decimal] = Field(default=None, ge=0)
+    reason: Optional[str] = None
+    notes: Optional[str] = None
+    apply_immediately: bool = True
+
+
+class EmployeeDocumentCreate(ORMModel):
+    document_type: str = Field(min_length=1, max_length=60)
+    document_id: UUID
+    valid_from: Optional[date] = None
+    valid_to: Optional[date] = None
+
+
+class EmployeeDocumentVerifyRequest(ORMModel):
+    status: Literal["verified", "rejected"] = "verified"
+    notes: Optional[str] = None
+
+
+class EmployeeExitSettlementCreate(ORMModel):
+    date_of_exit: date
+    notice_period_days: Optional[int] = Field(default=None, ge=0)
+    leave_encashment_days: Optional[Decimal] = Field(default=None, ge=0)
+    other_recoveries: Decimal = Decimal("0")
+    other_payments: Decimal = Decimal("0")
+    clearance_json: Optional[dict[str, Any]] = None
+    notes: Optional[str] = None
+
+
+class EmployeeExitSettlementActionRequest(ORMModel):
+    payment_reference: Optional[str] = None
+    notes: Optional[str] = None
+
+
+class EmployeeProvisionUserRequest(ORMModel):
+    role_id: Optional[UUID] = None
+    email: Optional[str] = None
+    menu_keys: list[str] = []
+
+
+class ShiftCreate(ORMModel):
+    model_config = ConfigDict(extra="forbid")
+
+    code: str = Field(min_length=1, max_length=40)
+    name: str = Field(min_length=1, max_length=120)
+    start_time: time
+    end_time: time
+    timezone: str = "Asia/Kolkata"
+    unpaid_break_minutes: int = Field(default=0, ge=0)
+    late_grace_minutes: int = Field(default=15, ge=0)
+    active: bool = True
+
+
+class ShiftUpdate(ORMModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: Optional[str] = Field(default=None, min_length=1, max_length=120)
+    start_time: Optional[time] = None
+    end_time: Optional[time] = None
+    timezone: Optional[str] = None
+    unpaid_break_minutes: Optional[int] = Field(default=None, ge=0)
+    late_grace_minutes: Optional[int] = Field(default=None, ge=0)
+    active: Optional[bool] = None
+
+
+class HolidayCreate(ORMModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(min_length=1, max_length=160)
+    holiday_date: date
+    location: str = "ALL"
+    is_optional: bool = False
+    active: bool = True
+
+
+class HolidayUpdate(ORMModel):
+    name: Optional[str] = Field(default=None, min_length=1, max_length=160)
+    holiday_date: Optional[date] = None
+    location: Optional[str] = None
+    is_optional: Optional[bool] = None
+    active: Optional[bool] = None
+
+
+class EssProfileUpdate(ORMModel):
+    model_config = ConfigDict(extra="forbid")
+
+    phone: Optional[str] = Field(default=None, max_length=30)
+    address: Optional[str] = None
+    emergency_contact_name: Optional[str] = Field(default=None, max_length=160)
+    emergency_contact_phone: Optional[str] = Field(default=None, max_length=30)
+    marital_status: Optional[str] = Field(default=None, max_length=30)
+    blood_group: Optional[str] = Field(default=None, max_length=10)
+    nationality: Optional[str] = Field(default=None, max_length=80)
+
+
+class RosterEntryCreate(ORMModel):
+    employee_id: UUID
+    work_date: date
+    shift_id: Optional[UUID] = None
+    is_week_off: bool = False
+    is_holiday: bool = False
+    location: Optional[str] = None
+    notes: Optional[str] = None
+
+
+class CompOffCreditCreate(ORMModel):
+    employee_id: UUID
+    worked_date: date
+    overtime_minutes: int = Field(gt=0)
+    expires_on: Optional[date] = None
+    notes: Optional[str] = None
+
+
+class LeaveEncashmentRequest(ORMModel):
+    employee_id: UUID
+    leave_type: str
+    financial_year: str
+    days: Decimal = Field(gt=0)
+    notes: Optional[str] = None
+
+
+class LeaveCarryForwardRequest(ORMModel):
+    employee_id: UUID
+    leave_type: str
+    from_financial_year: str
+    to_financial_year: str
+    days: Optional[Decimal] = Field(default=None, ge=0)
+    notes: Optional[str] = None
+
+
+class AttendanceRegularizeRequest(ORMModel):
+    exception_id: UUID
+    status: Literal["present", "half_day", "leave", "holiday", "absent", "resolved"] = "present"
+    reason: str = Field(min_length=1)
+    check_in: Optional[time] = None
+    check_out: Optional[time] = None
+
+
 class PayrollRunBase(ORMModel):
+    model_config = ConfigDict(extra="forbid")
+
     period: str = Field(pattern=r"^\d{4}-\d{2}$")
     rule_set_id: Optional[UUID] = None
     cut_off_date: Optional[date] = None
-    attendance_applied: bool = False
 
     @field_validator("period")
     @classmethod
@@ -352,9 +633,10 @@ class PayrollRunCreate(PayrollRunBase):
 
 
 class PayrollRunUpdate(ORMModel):
+    model_config = ConfigDict(extra="ignore")
+
     rule_set_id: Optional[UUID] = None
     cut_off_date: Optional[date] = None
-    attendance_applied: Optional[bool] = None
 
 
 class PayrollRunRead(ORMModel):
@@ -415,6 +697,7 @@ class PayslipRead(ORMModel):
     rule_snapshot_json: Optional[dict[str, Any]] = None
     paid_at: Optional[datetime] = None
     payment_reference: Optional[str] = None
+    cost_center_code: Optional[str] = None
     replaces_payslip_id: Optional[UUID] = None
     notes: Optional[str] = None
     version: int
@@ -422,13 +705,42 @@ class PayslipRead(ORMModel):
 
 
 class PayslipUpdate(ORMModel):
-    other_deductions: Optional[Decimal] = None
-    notes: Optional[str] = None
+    model_config = ConfigDict(extra="forbid")
 
 
 class PayslipPayRequest(ORMModel):
     payment_reference: str = Field(min_length=1, max_length=120)
     paid_at: Optional[datetime] = None
+
+
+class PayslipAdjustRequest(ORMModel):
+    component_code: str = Field(min_length=1, max_length=40)
+    amount: Decimal
+    reason: str = Field(min_length=1)
+
+
+class PayslipVoidRequest(ORMModel):
+    reason: str = Field(min_length=1)
+
+
+class SalaryStructureCreate(ORMModel):
+    model_config = ConfigDict(extra="forbid")
+
+    effective_from: date
+    effective_to: Optional[date] = None
+    currency: str = Field(default="INR", min_length=3, max_length=3)
+    component_amounts_json: dict[str, Any] = Field(default_factory=dict)
+    gross_monthly: Decimal = Field(default=Decimal("0"), ge=0)
+
+
+class SalaryStructureUpdate(ORMModel):
+    model_config = ConfigDict(extra="forbid")
+
+    effective_from: Optional[date] = None
+    effective_to: Optional[date] = None
+    currency: Optional[str] = None
+    component_amounts_json: Optional[dict[str, Any]] = None
+    gross_monthly: Optional[Decimal] = None
 
 
 class ComplianceGenerateRequest(ORMModel):
@@ -480,11 +792,6 @@ class AiSignalReviewRequest(ORMModel):
     notes: Optional[str] = None
 
 
-class OfferCreateRequest(ORMModel):
-    salary_json: dict[str, Any]
-    effective_date: Optional[date] = None
-
-
 class PayrollAdjustmentCreate(ORMModel):
     employee_id: UUID
     component_code: str = Field(min_length=1, max_length=40)
@@ -492,10 +799,197 @@ class PayrollAdjustmentCreate(ORMModel):
     reason: str = Field(min_length=1)
 
 
+class RequisitionCreate(ORMModel):
+    model_config = ConfigDict(extra="forbid")
+
+    role_title: str = Field(min_length=1, max_length=160)
+    department_id: Optional[UUID] = None
+    headcount: int = Field(default=1, ge=1)
+    job_type: Optional[str] = None
+    location: Optional[str] = None
+    budget_min: Optional[Decimal] = None
+    budget_max: Optional[Decimal] = None
+    hiring_manager_id: Optional[UUID] = None
+    status: Literal["draft"] = "draft"
+
+
+class RequisitionUpdate(ORMModel):
+    model_config = ConfigDict(extra="forbid")
+
+    role_title: Optional[str] = None
+    department_id: Optional[UUID] = None
+    headcount: Optional[int] = Field(default=None, ge=1)
+    job_type: Optional[str] = None
+    location: Optional[str] = None
+    budget_min: Optional[Decimal] = None
+    budget_max: Optional[Decimal] = None
+    hiring_manager_id: Optional[UUID] = None
+
+
+class CandidateCreate(ORMModel):
+    model_config = ConfigDict(extra="forbid")
+
+    first_name: str = Field(min_length=1, max_length=120)
+    last_name: str = ""
+    email: Optional[str] = None
+    phone: Optional[str] = None
+    resume_document_id: Optional[UUID] = None
+    source: Optional[str] = None
+    consent_status: Literal["not_captured", "granted", "withdrawn"] = "not_captured"
+    consent_at: Optional[datetime] = None
+    consent_text: Optional[str] = None
+    dpdp_notice_version: Optional[str] = None
+    whatsapp_opt_in: bool = False
+    talent_pool: bool = False
+    skills_json: Optional[dict[str, Any]] = None
+
+
+class CandidateConsentUpdate(ORMModel):
+    consent_status: Literal["granted", "withdrawn"]
+    consent_text: Optional[str] = None
+    dpdp_notice_version: Optional[str] = None
+    whatsapp_opt_in: Optional[bool] = None
+    reason: Optional[str] = None
+
+
+class CandidateTalentPoolRequest(ORMModel):
+    talent_pool: bool = True
+    skills_json: Optional[dict[str, Any]] = None
+    notes: Optional[str] = None
+
+
+class ApplicationCreate(ORMModel):
+    model_config = ConfigDict(extra="forbid")
+
+    candidate_id: UUID
+    requisition_id: UUID
+    stage_id: Optional[UUID] = None
+    source: Optional[str] = None
+    status: Literal["sourced", "applied", "screening", "interview"] = "sourced"
+
+
+class InterviewCreate(ORMModel):
+    model_config = ConfigDict(extra="forbid")
+
+    application_id: UUID
+    scheduled_at: datetime
+    duration_minutes: int = Field(default=30, ge=15, le=480)
+    interviewer_ids: Optional[dict[str, Any]] = None
+    mode: Optional[str] = None
+    location_or_link: Optional[str] = None
+    timezone: Optional[str] = None
+
+
+class InterviewRescheduleRequest(ORMModel):
+    scheduled_at: datetime
+    duration_minutes: Optional[int] = Field(default=None, ge=15, le=480)
+    interviewer_ids: Optional[dict[str, Any]] = None
+    mode: Optional[str] = None
+    location_or_link: Optional[str] = None
+    reason: Optional[str] = None
+
+
+class InterviewCancelRequest(ORMModel):
+    reason: str = Field(min_length=1)
+
+
+class JobPostingCreate(ORMModel):
+    model_config = ConfigDict(extra="forbid")
+
+    requisition_id: UUID
+    title: str = Field(min_length=1, max_length=160)
+    description: Optional[str] = None
+    channels_json: Optional[dict[str, Any]] = None
+    closes_at: Optional[datetime] = None
+    slug: Optional[str] = None
+    location: Optional[str] = None
+    job_type: Optional[str] = None
+    is_public: bool = True
+
+
+class JobPostingPublishRequest(ORMModel):
+    channels_json: Optional[dict[str, Any]] = None
+    closes_at: Optional[datetime] = None
+    slug: Optional[str] = None
+
+
+class OfferCreateRequest(ORMModel):
+    model_config = ConfigDict(extra="forbid")
+
+    salary_json: dict[str, Any]
+    effective_date: Optional[date] = None
+    expires_at: Optional[datetime] = None
+    esignature_reference: Optional[str] = None
+    document_id: Optional[UUID] = None
+
+
+class PublicApplicationRequest(ORMModel):
+    model_config = ConfigDict(extra="forbid")
+
+    first_name: str = Field(min_length=1, max_length=120)
+    last_name: str = Field(default="", max_length=120)
+    email: str = Field(min_length=3, max_length=255)
+    phone: Optional[str] = Field(default=None, max_length=30)
+    resume_document_id: Optional[UUID] = None
+    consent_status: Literal["granted"] = "granted"
+    consent_text: Optional[str] = None
+    dpdp_notice_version: Optional[str] = None
+    whatsapp_opt_in: bool = False
+
+
+class InterviewConflictQuery(ORMModel):
+    scheduled_at: datetime
+    duration_minutes: int = Field(default=30, ge=15, le=480)
+    interviewer_ids: Optional[dict[str, Any]] = None
+
+
+class StatutoryRuleSetCreate(ORMModel):
+    model_config = ConfigDict(extra="forbid")
+
+    code: str = Field(min_length=1, max_length=60)
+    financial_year: str = Field(pattern=r"^\d{4}-\d{2}$")
+    effective_from: date
+    effective_to: Optional[date] = None
+    state_code: str = "IN"
+    source_urls_json: Optional[dict[str, Any]] = None
+    compliance_reviewer: Optional[str] = None
+
+
+class StatutoryRuleSetUpdate(ORMModel):
+    model_config = ConfigDict(extra="forbid")
+
+    effective_to: Optional[date] = None
+    source_urls_json: Optional[dict[str, Any]] = None
+    compliance_reviewer: Optional[str] = None
+
+
+class StatutoryRuleCreate(ORMModel):
+    model_config = ConfigDict(extra="forbid")
+
+    rule_set_id: UUID
+    rule_key: str = Field(min_length=1, max_length=60)
+    rule_value_json: dict[str, Any]
+    effective_from: date
+    effective_to: Optional[date] = None
+    priority: int = 100
+    notes: Optional[str] = None
+
+
+class StatutoryRuleUpdate(ORMModel):
+    model_config = ConfigDict(extra="forbid")
+
+    rule_value_json: Optional[dict[str, Any]] = None
+    effective_from: Optional[date] = None
+    effective_to: Optional[date] = None
+    priority: Optional[int] = None
+    notes: Optional[str] = None
+
+
 class StatutoryChallanCreate(ORMModel):
     rule_type: str
     period: str
-    amount: Decimal
+    amount: Optional[Decimal] = None
+    report_id: Optional[UUID] = None
 
 
 class ComplianceAcknowledgeRequest(ORMModel):

@@ -32,11 +32,12 @@ import {
   Sparkles,
   Target,
   TrendingUp,
+  UserRound,
   Users,
   Wallet,
 } from 'lucide-react'
 import { api, apiErrorMessage } from '../lib/api'
-import { compactMoney, dateTimeLabel, money, num, titleCase } from '../lib/format'
+import { compactMoney, dateLabel, dateTimeLabel, money, num, titleCase } from '../lib/format'
 import { describePath } from '../lib/nav'
 import { useAuth } from '../store/auth'
 import { EmptyState, KpiCard, PageHeader, SectionCard, Spinner } from '../components/ui'
@@ -173,7 +174,7 @@ function InsightsPanel({ insights }) {
   )
 }
 
-export default function Dashboard() {
+function BusinessDashboard() {
   const user = useAuth((state) => state.user)
   const canView = useAuth().canView
   const [data, setData] = useState(null)
@@ -384,4 +385,277 @@ export default function Dashboard() {
       </div>
     </div>
   )
+}
+
+function EmployeeDashboard() {
+  const can = useAuth((state) => state.can)
+  const canView = useAuth((state) => state.canView)
+  const user = useAuth((state) => state.user)
+  const [data, setData] = useState(null)
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState(null)
+
+  const load = () => {
+    setLoading(true)
+    setError(null)
+    const emptyPage = () => Promise.resolve({ data: { items: [], total: 0 } })
+    Promise.all([
+      api.get('/hr/ess/me'),
+      can('projects.project.read')
+        ? api.get('/projects', { params: { size: 5 } }).catch(emptyPage)
+        : emptyPage(),
+      can('hr.mss.use')
+        ? api.get('/hr/mss/approvals', { params: { size: 5 } }).catch(emptyPage)
+        : emptyPage(),
+      api.get('/hr/ess/leave-balances', { params: { size: 5 } }).catch(emptyPage),
+      api.get('/hr/ess/leave-requests', { params: { size: 5 } }).catch(emptyPage),
+      api.get('/hr/ess/attendance', { params: { size: 5 } }).catch(emptyPage),
+      api.get('/hr/ess/payslips', { params: { size: 5 } }).catch(emptyPage),
+    ])
+      .then(([profileResponse, projectsResponse, approvalsResponse, balancesResponse, leavesResponse, attendanceResponse, payslipsResponse]) => {
+        setData({
+          profile: profileResponse.data,
+          projects: projectsResponse.data,
+          approvals: approvalsResponse.data,
+          balances: balancesResponse.data,
+          leaves: leavesResponse.data,
+          attendance: attendanceResponse.data,
+          payslips: payslipsResponse.data,
+        })
+      })
+      .catch((requestError) => setError(apiErrorMessage(requestError, 'Could not load your workspace.')))
+      .finally(() => setLoading(false))
+  }
+
+  useEffect(() => {
+    load()
+  }, [])
+
+  if (loading) {
+    return (
+      <div className="space-y-6">
+        <div className="shimmer h-52 rounded-3xl" />
+        <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+          {Array.from({ length: 4 }).map((_, index) => <div key={index} className="shimmer h-28 rounded-2xl" />)}
+        </div>
+      </div>
+    )
+  }
+
+  if (error) {
+    return (
+      <EmptyState
+        title="Workspace unavailable"
+        description={error}
+        action={<button type="button" className="btn-primary" onClick={load}>Try again</button>}
+      />
+    )
+  }
+
+  const profile = data?.profile
+  const pendingLeaves = (data?.leaves?.items ?? []).filter((row) => row.status === 'pending')
+  const balances = data?.balances?.items ?? []
+  const leaveAvailable = balances.reduce((sum, row) => sum + Number(row.available ?? 0), 0)
+  const recentLeaves = data?.leaves?.items ?? []
+  const attendance = data?.attendance?.items ?? []
+  const payslips = data?.payslips?.items ?? []
+  const projects = data?.projects?.items ?? []
+  const approvals = data?.approvals?.items ?? []
+  const firstName = profile?.first_name || user?.full_name?.split(' ')[0] || 'there'
+
+  if (!profile) {
+    return (
+      <>
+        <PageHeader
+          eyebrow="My workspace"
+          title={`Welcome, ${firstName}`}
+          description="Your login is not linked to an employee profile yet, so self-service records are empty. Ask HR to link your employee record."
+        />
+        <EmptyState
+          icon={Users}
+          title="No employee profile linked"
+          description="Once HR links this login to your employee record, your leave, attendance, payslips and team approvals will appear here."
+          action={
+            can('projects.project.read') ? (
+              <Link to="/projects/projects" className="btn-primary">Open projects</Link>
+            ) : null
+          }
+        />
+      </>
+    )
+  }
+
+  return (
+    <div className="space-y-6">
+      <div className="forest-grid relative overflow-hidden rounded-3xl p-6 text-white shadow-[var(--shadow-float)] sm:p-8">
+        <div className="absolute -right-20 -top-24 h-72 w-72 rounded-full border border-white/10" />
+        <div className="relative flex flex-col gap-6 lg:flex-row lg:items-end lg:justify-between">
+          <div>
+            <p className="text-[10px] font-bold uppercase tracking-[0.22em] text-gold">My workspace</p>
+            <h1 className="display mt-3 text-3xl font-medium leading-tight text-white sm:text-4xl">
+              Welcome, {firstName}.
+            </h1>
+            <p className="mt-3 max-w-xl text-sm leading-relaxed text-white/55">
+              {profile.employee_code} · {profile.designation || 'Employee'} · {profile.department?.name || profile.work_location || 'Team member'}
+            </p>
+            <div className="mt-6 flex flex-wrap gap-2">
+              {canView(describePath('/hr/ess')) && (
+                <Link to="/hr/ess" className="inline-flex items-center gap-2 rounded-xl bg-gold px-4 py-2.5 text-xs font-bold text-forest transition hover:bg-primary-hover">
+                  <UserRound size={15} /> Open self-service
+                </Link>
+              )}
+              {canView(describePath('/projects/timesheets')) && (
+                <Link to="/projects/timesheets" className="inline-flex items-center gap-2 rounded-xl border border-white/15 bg-white/[0.06] px-4 py-2.5 text-xs font-bold text-white/80 transition hover:bg-white/[0.12] hover:text-white">
+                  <Clock size={15} className="text-gold" /> Timesheets
+                </Link>
+              )}
+            </div>
+          </div>
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:min-w-[360px]">
+            {[
+              ['Leave available', num(leaveAvailable)],
+              ['Pending requests', num(pendingLeaves.length)],
+              ['Payslips', num(data?.payslips?.total ?? payslips.length)],
+              [can('hr.mss.use') ? 'Team approvals' : 'Projects', num(can('hr.mss.use') ? (data?.approvals?.total ?? approvals.length) : (data?.projects?.total ?? projects.length))],
+            ].map(([label, value]) => (
+              <div key={label} className="rounded-2xl border border-white/10 bg-white/[0.055] p-3.5 backdrop-blur">
+                <p className="text-[9px] font-bold uppercase tracking-[0.14em] text-white/35">{label}</p>
+                <p className="display mt-1.5 text-xl font-semibold text-white">{value}</p>
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        <KpiCard label="Employee" value={profile.employee_code} hint={profile.designation || 'Designation not set'} icon={UserRound} tone="primary" />
+        <KpiCard label="Leave available" value={num(leaveAvailable)} hint="across current balances" icon={Clock} tone="gold" />
+        <KpiCard label="Payslips" value={num(data?.payslips?.total ?? payslips.length)} hint="issued to you" icon={FileText} tone="accent" />
+        <KpiCard
+          label={can('hr.mss.use') ? 'Team approvals' : 'Projects'}
+          value={num(can('hr.mss.use') ? (data?.approvals?.total ?? approvals.length) : (data?.projects?.total ?? projects.length))}
+          hint={can('hr.mss.use') ? 'pending leave requests' : 'visible projects'}
+          icon={can('hr.mss.use') ? Users : FolderKanban}
+          tone="sky"
+        />
+      </div>
+
+      <div className="grid gap-4 lg:grid-cols-2">
+        <SectionCard
+          title="Leave balances"
+          description="Your current leave entitlement."
+          action={canView(describePath('/hr/ess')) && <Link to="/hr/ess" className="text-[11px] font-bold text-primary hover:underline">Request leave</Link>}
+        >
+          {balances.length ? (
+            <div className="divide-y divide-line">
+              {balances.map((row) => (
+                <div key={row.id} className="flex items-center justify-between gap-3 px-5 py-3.5 text-sm">
+                  <div>
+                    <p className="font-semibold capitalize text-ink">{row.leave_type}</p>
+                    <p className="text-[11px] text-muted">FY {row.financial_year}</p>
+                  </div>
+                  <div className="text-right">
+                    <p className="display font-semibold text-ink">{num(row.available)} days</p>
+                    <p className="text-[11px] text-muted">used {num(row.used)} · pending {num(row.pending)}</p>
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : <EmptyState compact title="No leave balances" description="Balances appear after HR initializes your leave plan." />}
+        </SectionCard>
+
+        <SectionCard
+          title="Recent leave requests"
+          description={`${pendingLeaves.length} pending request${pendingLeaves.length === 1 ? '' : 's'}.`}
+          action={can('hr.mss.use') && canView(describePath('/hr/mss')) && <Link to="/hr/mss" className="text-[11px] font-bold text-primary hover:underline">Team approvals</Link>}
+        >
+          {recentLeaves.length ? (
+            <div className="divide-y divide-line">
+              {recentLeaves.map((row) => (
+                <div key={row.id} className="flex items-center justify-between gap-3 px-5 py-3.5">
+                  <div>
+                    <p className="text-sm font-semibold capitalize text-ink">{row.leave_type}</p>
+                    <p className="text-[11px] text-muted">{dateLabel(row.start_date)} → {dateLabel(row.end_date)}</p>
+                  </div>
+                  <span className="badge bg-surface-2 text-ink-soft ring-line">{titleCase(row.status)}</span>
+                </div>
+              ))}
+            </div>
+          ) : <EmptyState compact title="No leave requests yet" description="Your leave requests and approvals will show up here." />}
+        </SectionCard>
+
+        <SectionCard
+          title="Recent payslips"
+          description="Your latest issued payslips."
+          action={canView(describePath('/hr/ess')) && <Link to="/hr/ess" className="text-[11px] font-bold text-primary hover:underline">View all</Link>}
+        >
+          {payslips.length ? (
+            <div className="divide-y divide-line">
+              {payslips.map((row) => (
+                <div key={row.id} className="flex items-center justify-between gap-3 px-5 py-3.5">
+                  <div>
+                    <p className="text-sm font-semibold text-ink">{row.payslip_number}</p>
+                    <p className="text-[11px] text-muted">{dateLabel(row.created_at)}</p>
+                  </div>
+                  <div className="text-right">
+                    <p className="text-sm font-bold tabular-nums text-ink">{money(row.net_payable)}</p>
+                    <p className="text-[11px] text-muted">{titleCase(row.status)}</p>
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : <EmptyState compact title="No payslips yet" description="Payslips appear after payroll is processed." />}
+        </SectionCard>
+
+        <SectionCard
+          title="Recent attendance"
+          description="Your latest attendance records."
+          action={canView(describePath('/hr/ess')) && <Link to="/hr/ess" className="text-[11px] font-bold text-primary hover:underline">See attendance</Link>}
+        >
+          {attendance.length ? (
+            <div className="divide-y divide-line">
+              {attendance.map((row) => (
+                <div key={row.id} className="flex items-center justify-between gap-3 px-5 py-3.5">
+                  <div>
+                    <p className="text-sm font-semibold text-ink">{dateLabel(row.work_date)}</p>
+                    <p className="text-[11px] text-muted">{row.check_in || '—'} → {row.check_out || '—'}</p>
+                  </div>
+                  <span className="badge bg-surface-2 text-ink-soft ring-line">{titleCase(row.status)}</span>
+                </div>
+              ))}
+            </div>
+          ) : <EmptyState compact title="No attendance records" description="Attendance will appear as punches are recorded." />}
+        </SectionCard>
+      </div>
+
+      {can('projects.project.read') && (
+        <SectionCard
+          title="My projects"
+          description="Projects where you are a member, assignee or manager."
+          action={
+            <div className="flex items-center gap-3">
+              <Link to="/projects/my-timeline" className="text-[11px] font-bold text-primary hover:underline">My timeline</Link>
+              <Link to="/projects/projects" className="text-[11px] font-bold text-primary hover:underline">Open projects</Link>
+            </div>
+          }
+        >
+          {projects.length ? (
+            <div className="grid gap-3 p-4 sm:grid-cols-2 lg:grid-cols-3">
+              {projects.map((project) => (
+                <Link key={project.id} to={`/projects/projects/${project.id}`} className="rounded-2xl border border-line bg-surface-2/50 p-4 transition hover:-translate-y-0.5 hover:border-primary/30">
+                  <p className="text-xs font-bold text-ink">{project.name}</p>
+                  <p className="mt-1 text-[11px] text-muted">{project.code || 'Project'} · {titleCase(project.status)}</p>
+                </Link>
+              ))}
+            </div>
+          ) : <EmptyState compact title="No projects yet" description="Project assignments will appear here." />}
+        </SectionCard>
+      )}
+    </div>
+  )
+}
+
+export default function Dashboard() {
+  const can = useAuth((state) => state.can)
+  return can('analytics.dashboard.read') ? <BusinessDashboard /> : <EmployeeDashboard />
 }

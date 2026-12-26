@@ -48,7 +48,7 @@ async def test_builtin_roles_have_menu_templates(client, auth):
     assert response.status_code == 200
     roles = {role["slug"]: role for role in response.json()}
     assert set(roles["sales"]["menu_keys"]) == {"dashboard", "assistant", "crm", "sales"}
-    assert set(roles["team_member"]["menu_keys"]) == {"dashboard", "assistant", "projects"}
+    assert set(roles["team_member"]["menu_keys"]) == {"dashboard", "assistant", "hr", "projects"}
     assert roles["superadmin"]["menu_keys"] == ["*"]
 
 
@@ -113,3 +113,54 @@ async def test_unknown_menu_keys_are_rejected(client, auth):
         },
     )
     assert response.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_user_menu_assignment_overrides_and_clears_role_menus(client, auth):
+    marker = uuid4().hex
+    roles = await client.get("/api/v1/roles", headers=auth)
+    sales = next(role for role in roles.json() if role["slug"] == "sales")
+    email = f"menu-user-{marker}@example.com"
+    password = "Quartz!Maple#R8v"
+    created = await client.post(
+        "/api/v1/users",
+        headers=auth,
+        json={
+            "email": email,
+            "password": password,
+            "full_name": "Menu Assigned User",
+            "role_ids": [sales["id"]],
+            "menu_keys": ["crm"],
+        },
+    )
+    assert created.status_code == 201, created.text
+    user = created.json()
+    assert user["menu_keys"] == ["crm"]
+
+    login = await client.post(
+        "/api/v1/auth/login",
+        json={"email": email, "password": password},
+    )
+    assert login.status_code == 200, login.text
+    headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
+    permissions = await client.get("/api/v1/auth/permissions", headers=headers)
+    assert permissions.status_code == 200, permissions.text
+    assert permissions.json()["menus"] == ["crm"]
+
+    cleared = await client.patch(
+        f"/api/v1/users/{user['id']}",
+        headers=auth,
+        json={"menu_keys": []},
+    )
+    assert cleared.status_code == 200, cleared.text
+    assert cleared.json()["menu_keys"] == []
+    inherited = await client.get("/api/v1/auth/permissions", headers=headers)
+    assert inherited.status_code == 200, inherited.text
+    assert set(inherited.json()["menus"]) == {"dashboard", "assistant", "crm", "sales"}
+
+    bad = await client.patch(
+        f"/api/v1/users/{user['id']}",
+        headers=auth,
+        json={"menu_keys": ["not-a-menu"]},
+    )
+    assert bad.status_code == 422

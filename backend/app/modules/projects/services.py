@@ -5,7 +5,7 @@ from enum import Enum
 from typing import Any, Optional
 from uuid import UUID
 
-from sqlalchemy import Integer, func, or_, select
+from sqlalchemy import Integer, false, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.events import publish
@@ -84,6 +84,7 @@ PROHIBITED_AI_ACTIONS = {
     "send_notification", "deny_leave", "change_access", "terminate_employee",
 }
 SCOPE_BYPASS_ROLES = {"superadmin", "tenant_admin", "projects", "manager", "finance"}
+PROJECT_READ_ALL_ROLES = SCOPE_BYPASS_ROLES | {"viewer"}
 DONE_STATUSES = {"done", "accepted", "closed", "cancelled", "paid", "invoiced"}
 IDEMPOTENCY_EVENT_PREFIX = "idempotency:"
 
@@ -138,7 +139,7 @@ def guard_baseline_immutable(obj: Any) -> None:
 
 
 async def guard_resource_scope(db: AsyncSession, user: User, model_name: str, obj: Any) -> None:
-    if user.is_superuser or any(role.slug in SCOPE_BYPASS_ROLES for role in user.roles):
+    if user.is_superuser or any(role.is_active and role.slug in SCOPE_BYPASS_ROLES for role in user.roles):
         return
     if model_name not in ("Task", "ProjectTimeEntry", "ProjectTimesheet"):
         return
@@ -568,10 +569,141 @@ async def sequence_number(
     return allocated.rendered
 
 
+def bypasses_project_scope(user: User) -> bool:
+    if user.is_superuser:
+        return True
+    return any(
+        role.is_active and role.slug in PROJECT_READ_ALL_ROLES for role in user.roles
+    )
+
+
+def employee_project_clause(user: User, employee_id: UUID) -> Any:
+    task_projects = select(m.Task.project_id).where(
+        or_(m.Task.employee_id == employee_id, m.Task.assignee_id == user.id)
+    )
+    time_projects = (
+        select(m.Task.project_id)
+        .join(m.ProjectTimeEntry, m.ProjectTimeEntry.work_item_id == m.Task.id)
+        .where(m.ProjectTimeEntry.employee_id == employee_id)
+    )
+    booking_projects = select(m.ProjectResourceBooking.project_id).where(
+        m.ProjectResourceBooking.employee_id == employee_id
+    )
+    return or_(
+        m.Project.manager_employee_id == employee_id,
+        m.Project.manager_id == user.id,
+        m.Project.id.in_(task_projects),
+        m.Project.id.in_(time_projects),
+        m.Project.id.in_(booking_projects),
+    )
+
+
+def employee_projects_subquery(user: User, employee_id: UUID):
+    return select(m.Project.id).where(employee_project_clause(user, employee_id))
+
+
+def employee_tasks_subquery(user: User, employee_id: UUID):
+    return select(m.Task.id).where(
+        or_(
+            m.Task.employee_id == employee_id,
+            m.Task.assignee_id == user.id,
+            m.Task.project_id.in_(employee_projects_subquery(user, employee_id)),
+        )
+    )
+
+
+def visible_project_clause(user: User, employee_id: UUID, model: Any) -> Any:
+    project_ids = employee_projects_subquery(user, employee_id)
+    task_ids = employee_tasks_subquery(user, employee_id)
+    if model is m.Project:
+        return employee_project_clause(user, employee_id)
+    if model is m.Task:
+        return or_(
+            m.Task.employee_id == employee_id,
+            m.Task.assignee_id == user.id,
+            m.Task.project_id.in_(project_ids),
+        )
+    if model is m.ProjectTimeEntry:
+        managed_projects = select(m.Project.id).where(
+            or_(
+                m.Project.manager_employee_id == employee_id,
+                m.Project.manager_id == user.id,
+            )
+        )
+        managed_tasks = select(m.Task.id).where(m.Task.project_id.in_(managed_projects))
+        return or_(
+            m.ProjectTimeEntry.employee_id == employee_id,
+            m.ProjectTimeEntry.work_item_id.in_(managed_tasks),
+        )
+    if model is m.ProjectTimesheet:
+        return m.ProjectTimesheet.employee_id == employee_id
+    if model is m.ProjectTimesheetEntry:
+        own_timesheets = select(m.ProjectTimesheet.id).where(
+            m.ProjectTimesheet.employee_id == employee_id
+        )
+        return m.ProjectTimesheetEntry.timesheet_id.in_(own_timesheets)
+    if model is m.ProjectBoardColumn:
+        board_ids = select(m.ProjectBoard.id).where(m.ProjectBoard.project_id.in_(project_ids))
+        return m.ProjectBoardColumn.board_id.in_(board_ids)
+    if model is m.ProjectWorkItemLink:
+        return m.ProjectWorkItemLink.work_item_id.in_(task_ids)
+    if model is m.ProjectWorkItemLabel:
+        return m.ProjectWorkItemLabel.work_item_id.in_(task_ids)
+    if model is m.ProjectWorkItemFieldValue:
+        return m.ProjectWorkItemFieldValue.work_item_id.in_(task_ids)
+    if model is m.ProjectDependency:
+        return or_(
+            m.ProjectDependency.predecessor_id.in_(task_ids),
+            m.ProjectDependency.successor_id.in_(task_ids),
+        )
+    if model is m.ProjectApproval:
+        return or_(
+            m.ProjectApproval.approver_employee_id == employee_id,
+            (m.ProjectApproval.entity_type == "project")
+            & m.ProjectApproval.entity_id.in_(project_ids),
+            m.ProjectApproval.entity_type.in_(("task", "work_item", "workitem"))
+            & m.ProjectApproval.entity_id.in_(task_ids),
+        )
+    if model in (m.ProjectComment, m.ProjectAttachment, m.ProjectActivity):
+        return or_(
+            (model.entity_type == "project") & model.entity_id.in_(project_ids),
+            model.entity_type.in_(("task", "work_item", "workitem"))
+            & model.entity_id.in_(task_ids),
+        )
+    if model in (m.ProjectEmployeeSkill, m.ProjectCapacityCalendar, m.ProjectWorkloadSnapshot):
+        return model.employee_id == employee_id
+    if model is m.ProjectResourceBooking:
+        return or_(
+            m.ProjectResourceBooking.employee_id == employee_id,
+            m.ProjectResourceBooking.project_id.in_(project_ids),
+        )
+    if model is m.ProjectGoal:
+        return or_(
+            m.ProjectGoal.owner_employee_id == employee_id,
+            m.ProjectGoal.project_id.in_(project_ids),
+        )
+    project_column = getattr(model, "project_id", None)
+    if project_column is not None:
+        return project_column.in_(project_ids)
+    return false()
+
+
+async def project_scope_clause(db: AsyncSession, user: User, model: Any) -> Any:
+    if bypasses_project_scope(user):
+        return None
+    own_id = await resolve_employee_id(db, user)
+    if own_id is None:
+        return false()
+    return visible_project_clause(user, own_id, model)
+
+
 async def get_or_404(db: AsyncSession, user: User, model: Any, item_id: UUID) -> Any:
     stmt = select(model).where(model.id == item_id)
     if not user.is_superuser and user.tenant_id:
         stmt = stmt.where(model.tenant_id == user.tenant_id)
+    clause = await project_scope_clause(db, user, model)
+    if clause is not None:
+        stmt = stmt.where(clause)
     item = await db.scalar(stmt)
     if item is None:
         raise NotFoundError(f"{model.__name__} not found")
@@ -579,6 +711,15 @@ async def get_or_404(db: AsyncSession, user: User, model: Any, item_id: UUID) ->
 
 
 async def resolve_employee_id(db: AsyncSession, user: User) -> Optional[UUID]:
+    linked = select(Employee).where(
+        Employee.user_id == user.id,
+        Employee.status == "active",
+    )
+    if user.tenant_id:
+        linked = linked.where(Employee.tenant_id == user.tenant_id)
+    employee = await db.scalar(linked)
+    if employee is not None:
+        return employee.id
     stmt = select(Employee).where(
         Employee.email == user.email,
         Employee.status == "active",

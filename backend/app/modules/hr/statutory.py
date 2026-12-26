@@ -10,6 +10,8 @@ from app.modules.hr.models import Employee, StatutoryRule, StatutoryRuleSet
 
 ZERO = Decimal("0")
 
+REQUIRED_RULE_KEYS = ("pf", "esi", "tds", "professional_tax", "gratuity", "bonus")
+
 DEFAULT_RULES: dict[str, dict[str, Any]] = {
     "pf": {
         "employee_rate": "0.12",
@@ -30,6 +32,7 @@ DEFAULT_RULES: dict[str, dict[str, Any]] = {
     "tds": {
         "new_regime": True,
         "standard_deduction": "75000",
+        "old_standard_deduction": "50000",
         "rebate_limit": "1200000",
         "rebate_amount": "60000",
         "cess_rate": "0.04",
@@ -100,6 +103,18 @@ def financial_year(on_date: date) -> str:
     return f"{start_year}-{str(start_year + 1)[-2:]}"
 
 
+def is_verified(config: dict[str, Any] | None) -> bool:
+    return str((config or {}).get("verification", "")).upper() == "VERIFIED"
+
+
+def missing_rule_keys(rules: dict[str, dict[str, Any]]) -> list[str]:
+    return [key for key in REQUIRED_RULE_KEYS if key not in rules]
+
+
+def unverified_rule_keys(rules: dict[str, dict[str, Any]]) -> list[str]:
+    return [key for key in REQUIRED_RULE_KEYS if key not in rules or not is_verified(rules.get(key))]
+
+
 async def resolve_rule_set(
     db: AsyncSession,
     tenant_id: Any,
@@ -118,6 +133,12 @@ async def resolve_rule_set(
         )
         if rule_set is None:
             raise ValueError("Statutory rule set not found")
+        if rule_set.status != "active":
+            raise ValueError("Statutory rule set is not active")
+        if rule_set.effective_from > on_date or (
+            rule_set.effective_to is not None and rule_set.effective_to < on_date
+        ):
+            raise ValueError("Statutory rule set is not effective on payroll date")
     else:
         candidates = list(
             (
@@ -136,38 +157,40 @@ async def resolve_rule_set(
             if item.effective_to is None or item.effective_to >= on_date
         ]
         if state_code:
-            candidates.sort(
-                key=lambda item: (
-                    0 if item.state_code == state_code else 1,
-                    0 if item.state_code in {"IN", "ALL"} else 1,
-                    item.effective_from,
-                ),
-                reverse=True,
-            )
+            exact = [item for item in candidates if item.state_code == state_code]
+            central = [item for item in candidates if item.state_code in {"IN", "ALL"}]
+            candidates = exact or central
         if candidates:
-            rule_set = candidates[0]
+            rule_set = max(candidates, key=lambda item: item.effective_from)
 
-    rules = {key: dict(value) for key, value in DEFAULT_RULES.items()}
     warnings: list[str] = []
+    rules: dict[str, dict[str, Any]] = {}
     if rule_set is None:
         warnings.append("no_active_statutory_rule_set")
-    else:
-        rows = list(
-            (
-                await db.scalars(
-                    select(StatutoryRule)
-                    .where(
-                        StatutoryRule.rule_set_id == rule_set.id,
-                        StatutoryRule.effective_from <= on_date,
-                    )
-                    .order_by(StatutoryRule.priority.asc())
+        return ResolvedRules(rule_set=None, rules=rules, warnings=warnings)
+    rows = list(
+        (
+            await db.scalars(
+                select(StatutoryRule)
+                .where(
+                    StatutoryRule.rule_set_id == rule_set.id,
+                    StatutoryRule.status == "active",
+                    StatutoryRule.effective_from <= on_date,
                 )
-            ).all()
-        )
-        for row in rows:
-            if row.effective_to is not None and row.effective_to < on_date:
-                continue
-            rules.setdefault(row.rule_key, {}).update(row.rule_value_json or {})
+                .order_by(StatutoryRule.priority.asc(), StatutoryRule.created_at.asc())
+            )
+        ).all()
+    )
+    for row in rows:
+        if row.effective_to is not None and row.effective_to < on_date:
+            continue
+        rules[row.rule_key] = dict(row.rule_value_json or {})
+    missing = missing_rule_keys(rules)
+    if missing:
+        warnings.append(f"missing_active_rules:{','.join(missing)}")
+    unverified = unverified_rule_keys(rules)
+    if unverified:
+        warnings.append(f"unverified_rules:{','.join(unverified)}")
     return ResolvedRules(rule_set=rule_set, rules=rules, warnings=warnings)
 
 
@@ -187,23 +210,82 @@ def _progressive_tax(taxable: Decimal, slabs: list[dict[str, Any]]) -> Decimal:
     return tax
 
 
+def _surcharge(taxable: Decimal, base_tax: Decimal) -> Decimal:
+    thresholds = (
+        (Decimal("50000000"), Decimal("0.30"), Decimal("0.37")),
+        (Decimal("20000000"), Decimal("0.20"), Decimal("0.25")),
+        (Decimal("10000000"), Decimal("0.10"), Decimal("0.15")),
+    )
+    surcharge = ZERO
+    for threshold, normal_rate, new_rate in thresholds:
+        if taxable > threshold:
+            chosen = new_rate if taxable > Decimal("50000000") else normal_rate
+            surcharge = base_tax * chosen
+            if taxable <= Decimal("50000000"):
+                excess = base_tax + surcharge - (taxable - threshold + base_tax)
+                if excess > 0:
+                    surcharge = max(ZERO, surcharge - excess)
+            break
+    return surcharge
+
+
+def _capped_deductions(declaration: dict[str, Any], regime: str) -> Decimal:
+    declared = declaration.get("deductions") or {}
+    if regime == "new":
+        allowed = {"employer_nps": Decimal("0")}
+        return ZERO
+    caps = {
+        "80c": Decimal("150000"),
+        "80ccc": Decimal("150000"),
+        "80ccd1b": Decimal("50000"),
+        "80d": Decimal("25000"),
+        "80e": Decimal("0"),
+        "80g": Decimal("0"),
+        "80tta": Decimal("10000"),
+        "80ttb": Decimal("50000"),
+        "80u": Decimal("125000"),
+    }
+    total = ZERO
+    for key, value in declared.items():
+        normalized = str(key).lower().replace("_", "")
+        cap = caps.get(normalized)
+        amount = max(ZERO, money(value))
+        total += min(amount, cap) if cap and cap > 0 else (amount if cap == Decimal("0") else amount * Decimal("0"))
+    return total
+
+
 def compute_tds(
     gross: Decimal,
     employee: Employee,
     rules: dict[str, Any],
     declaration: dict[str, Any] | None,
+    *,
+    months_remaining: int = 12,
+    ytd_tds: Decimal = ZERO,
 ) -> tuple[Decimal, list[str]]:
-    config = rules.get("tds") or DEFAULT_RULES["tds"]
-    regime = (employee.tax_regime or "not_declared").lower()
+    config = rules.get("tds")
     errors: list[str] = []
+    if not config:
+        return ZERO, ["missing_tds_config"]
+    if not is_verified(config):
+        errors.append("unverified_tds_rule")
+    regime = (employee.tax_regime or "not_declared").lower()
     if regime == "not_declared":
         errors.append("tax_regime_not_declared")
         regime = "new"
     declaration = declaration or {}
     annual_gross = gross * 12
-    standard_deduction = money(config.get("standard_deduction", 0)) if regime == "new" else ZERO
-    declared = declaration.get("deductions") or {}
-    declared_total = sum((money(value) for value in declared.values()), ZERO)
+    if regime == "new":
+        standard_deduction = money(config.get("standard_deduction", 0))
+        declared_total = ZERO
+    else:
+        standard_deduction = money(
+            config.get("old_standard_deduction", config.get("standard_deduction", 50000))
+        )
+        declared_total = _capped_deductions(declaration, regime)
+        hra = declaration.get("hra_exemption")
+        if hra:
+            declared_total += max(ZERO, money(hra))
     taxable = max(ZERO, annual_gross - standard_deduction - declared_total)
     slabs = (config.get("slabs") or {}).get(regime) or []
     if not slabs:
@@ -212,36 +294,60 @@ def compute_tds(
     tax = _progressive_tax(taxable, slabs)
     rebate_limit = money(config.get("rebate_limit", 0))
     if regime == "new" and taxable <= rebate_limit:
-        tax = min(tax, money(config.get("rebate_amount", 0)))
+        tax = max(ZERO, tax - money(config.get("rebate_amount", 0)))
+    if regime == "old" and taxable <= Decimal("500000"):
+        tax = max(ZERO, tax - Decimal("12500"))
     age_band = (employee.age_band or "").lower()
-    if "senior" in age_band:
-        tax = max(ZERO, tax - money(config.get("senior_cess_rebate", 0)))
-    previous_tds = money(declaration.get("previous_employer_tds", 0))
-    tax = max(ZERO, tax - previous_tds)
-    surcharge = ZERO
-    for threshold, rate in (("10000000", "0.10"), ("20000000", "0.20"), ("50000000", "0.30")):
-        if tax > money(threshold):
-            surcharge = money(rate)
-    tax = tax * (1 + surcharge)
+    if regime == "old":
+        if "super" in age_band:
+            tax = _progressive_tax(
+                taxable,
+                [
+                    {"up_to": "500000", "rate": "0"},
+                    {"up_to": "1000000", "rate": "0.20"},
+                    {"up_to": None, "rate": "0.30"},
+                ],
+            )
+        elif "senior" in age_band:
+            tax = _progressive_tax(
+                taxable,
+                [
+                    {"up_to": "300000", "rate": "0"},
+                    {"up_to": "500000", "rate": "0.05"},
+                    {"up_to": "1000000", "rate": "0.20"},
+                    {"up_to": None, "rate": "0.30"},
+                ],
+            )
+    surcharge = _surcharge(taxable, tax)
+    tax = tax + surcharge
     tax = tax + tax * money(config.get("cess_rate", 0))
-    return quantize(tax / 12), errors
+    previous_tds = money(declaration.get("previous_employer_tds", 0))
+    remaining = max(1, int(months_remaining or 12))
+    monthly = max(ZERO, tax - previous_tds - money(ytd_tds)) / Decimal(remaining)
+    return quantize(monthly), errors
 
 
 def compute_professional_tax(
-    employee: Employee, rules: dict[str, Any]
+    employee: Employee, gross: Decimal, rules: dict[str, Any], *, ytd_pt: Decimal = ZERO
 ) -> tuple[Decimal, list[str]]:
-    config = rules.get("professional_tax") or DEFAULT_RULES["professional_tax"]
+    config = rules.get("professional_tax")
+    errors: list[str] = []
+    if not config:
+        return ZERO, ["missing_professional_tax_config"]
+    if not is_verified(config):
+        errors.append("unverified_professional_tax_rule")
     state = employee.pt_state
     if not state:
         return ZERO, ["missing_professional_tax_state"]
     states = config.get("states") or {}
-    state_rules = states.get(state)
-    if not state_rules and state != "NA":
-        return ZERO, ["missing_professional_tax_config"]
     if state == "NA":
-        return ZERO, []
+        return ZERO, errors
+    state_rules = states.get(state)
+    if not state_rules:
+        errors.append("missing_professional_tax_config")
+        return ZERO, errors
     slabs = state_rules.get("slabs") or []
-    monthly_gross = money(employee.salary or 0)
+    monthly_gross = money(gross)
     amount = ZERO
     for slab in slabs:
         upper = slab.get("up_to")
@@ -249,7 +355,8 @@ def compute_professional_tax(
             amount = money(slab.get("amount", 0))
             break
     annual_cap = money(config.get("annual_cap", 2500))
-    return quantize(min(amount, annual_cap / 12)), []
+    cap = max(ZERO, annual_cap - money(ytd_pt))
+    return quantize(min(amount, cap / Decimal(12))), errors
 
 
 def compute_statutory(
@@ -257,6 +364,10 @@ def compute_statutory(
     gross: Decimal,
     resolved: ResolvedRules,
     declaration: dict[str, Any] | None = None,
+    *,
+    months_remaining: int = 12,
+    ytd_tds: Decimal = ZERO,
+    ytd_pt: Decimal = ZERO,
 ) -> StatutoryComputation:
     rules = resolved.rules
     errors = list(resolved.warnings)
@@ -264,14 +375,19 @@ def compute_statutory(
     employee_deductions: dict[str, Decimal] = {}
     employer_contributions: dict[str, Decimal] = {}
 
-    pf_config = rules.get("pf") or DEFAULT_RULES["pf"]
+    pf_config = rules.get("pf")
+    if not pf_config:
+        errors.append("missing_pf_config")
+        pf_config = {}
+    elif not is_verified(pf_config):
+        errors.append("unverified_pf_rule")
     if employee.pf_eligible:
-        pf_wage = min(gross, money(pf_config.get("wage_ceiling", 25000)))
-        pf_employee = quantize(pf_wage * money(pf_config.get("employee_rate", "0.12")))
-        pf_employer = quantize(pf_wage * money(pf_config.get("employer_rate", "0.12")))
+        pf_wage = min(gross, money(pf_config.get("wage_ceiling", 0)))
+        pf_employee = quantize(pf_wage * money(pf_config.get("employee_rate", 0)))
+        pf_employer = quantize(pf_wage * money(pf_config.get("employer_rate", 0)))
         eps = quantize(
-            min(pf_wage, money(pf_config.get("eps_ceiling", 15000)))
-            * money(pf_config.get("eps_share", "0.0367"))
+            min(pf_wage, money(pf_config.get("eps_ceiling", 0)))
+            * money(pf_config.get("eps_share", 0))
         )
         epf = quantize(pf_employer - eps)
         employee_deductions["pf_employee"] = pf_employee
@@ -282,13 +398,18 @@ def compute_statutory(
     else:
         employee_deductions["pf_employee"] = ZERO
 
-    esi_config = rules.get("esi") or DEFAULT_RULES["esi"]
-    if employee.esi_eligible and gross <= money(esi_config.get("wage_ceiling", 21000)):
+    esi_config = rules.get("esi")
+    if not esi_config:
+        errors.append("missing_esi_config")
+        esi_config = {}
+    elif not is_verified(esi_config):
+        errors.append("unverified_esi_rule")
+    if employee.esi_eligible and gross <= money(esi_config.get("wage_ceiling", 0)):
         esi_wage = gross
-        employee_share = quantize(esi_wage * money(esi_config.get("employee_rate", "0.0075")))
-        employer_share = quantize(esi_wage * money(esi_config.get("employer_rate", "0.0325")))
+        employee_share = quantize(esi_wage * money(esi_config.get("employee_rate", 0)))
+        employer_share = quantize(esi_wage * money(esi_config.get("employer_rate", 0)))
         daily_average = gross / 26
-        if daily_average <= money(esi_config.get("daily_wage_exemption", 176)):
+        if daily_average <= money(esi_config.get("daily_wage_exemption", 0)):
             employee_share = ZERO
         employee_deductions["esi_employee"] = employee_share
         employer_contributions["employer_esi"] = employer_share
@@ -298,15 +419,29 @@ def compute_statutory(
         employee_deductions["esi_employee"] = ZERO
         employer_contributions["employer_esi"] = ZERO
 
-    professional_tax, pt_errors = compute_professional_tax(employee, rules)
+    professional_tax, pt_errors = compute_professional_tax(
+        employee, gross, rules, ytd_pt=ytd_pt
+    )
     errors.extend(pt_errors)
     employee_deductions["professional_tax"] = professional_tax
 
-    tds, tds_errors = compute_tds(gross, employee, rules, declaration)
+    tds, tds_errors = compute_tds(
+        gross,
+        employee,
+        rules,
+        declaration,
+        months_remaining=months_remaining,
+        ytd_tds=ytd_tds,
+    )
     errors.extend(tds_errors)
     employee_deductions["tds"] = tds
 
-    gratuity_config = rules.get("gratuity") or DEFAULT_RULES["gratuity"]
+    gratuity_config = rules.get("gratuity")
+    if not gratuity_config:
+        errors.append("missing_gratuity_config")
+        gratuity_config = {}
+    elif not is_verified(gratuity_config):
+        errors.append("unverified_gratuity_rule")
     days_in_month = money(gratuity_config.get("days_in_month", 26))
     days_per_year = money(gratuity_config.get("days_per_year", 15))
     if days_in_month > 0:
@@ -316,7 +451,12 @@ def compute_statutory(
     else:
         employer_contributions["gratuity"] = ZERO
 
-    bonus_config = rules.get("bonus") or DEFAULT_RULES["bonus"]
+    bonus_config = rules.get("bonus")
+    if not bonus_config:
+        errors.append("missing_bonus_config")
+        bonus_config = {}
+    elif not is_verified(bonus_config):
+        errors.append("unverified_bonus_rule")
     if bonus_config.get("active"):
         bonus_rate = money(bonus_config.get("min_rate", 0))
         employer_contributions["bonus"] = quantize(gross * bonus_rate)
@@ -330,10 +470,8 @@ def compute_statutory(
         errors.append("negative_net_pay")
     rule_snapshot = {
         "rule_set_id": str(resolved.rule_set.id) if resolved.rule_set else None,
-        "code": resolved.rule_set.code if resolved.rule_set else "DEFAULT-UNVERIFIED",
-        "financial_year": (
-            resolved.rule_set.financial_year if resolved.rule_set else financial_year(date.today())
-        ),
+        "code": resolved.rule_set.code if resolved.rule_set else None,
+        "financial_year": resolved.rule_set.financial_year if resolved.rule_set else None,
         "rules": rules,
     }
     return StatutoryComputation(

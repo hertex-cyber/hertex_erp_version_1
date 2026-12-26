@@ -123,6 +123,18 @@ const LeavePage = lazy(() => import('./pages/resources/hr').then((module) => ({ 
 const PayrollPage = lazy(() => import('./pages/resources/hr').then((module) => ({ default: module.PayrollPage })))
 const PayslipsPage = lazy(() => import('./pages/resources/hr').then((module) => ({ default: module.PayslipsPage })))
 const RecruitmentPage = lazy(() => import('./pages/resources/hr').then((module) => ({ default: module.RecruitmentPage })))
+const CompliancePage = lazy(() => import('./pages/resources/hr').then((module) => ({ default: module.CompliancePage })))
+const StatutoryRuleSetsPage = lazy(() => import('./pages/resources/hr').then((module) => ({ default: module.StatutoryRuleSetsPage })))
+const HrOutboxPage = lazy(() => import('./pages/resources/hr').then((module) => ({ default: module.HrOutboxPage })))
+const EmployeeProfilePage = lazy(() => import('./pages/resources/hr-workspace').then((module) => ({ default: module.EmployeeProfilePage })))
+const AttendanceAdminPage = lazy(() => import('./pages/resources/hr-workspace').then((module) => ({ default: module.AttendanceAdminPage })))
+const LeaveAdminPage = lazy(() => import('./pages/resources/hr-workspace').then((module) => ({ default: module.LeaveAdminPage })))
+const HrReportsPage = lazy(() => import('./pages/resources/hr-workspace').then((module) => ({ default: module.HrReportsPage })))
+const StatutoryRegistersPage = lazy(() => import('./pages/resources/hr-workspace').then((module) => ({ default: module.StatutoryRegistersPage })))
+const EssPage = lazy(() => import('./pages/resources/hr-talent').then((module) => ({ default: module.EssPage })))
+const MssPage = lazy(() => import('./pages/resources/hr-talent').then((module) => ({ default: module.MssPage })))
+const RecruitmentOperationsPage = lazy(() => import('./pages/resources/hr-talent').then((module) => ({ default: module.RecruitmentOperationsPage })))
+const CareersPage = lazy(() => import('./pages/resources/hr-talent').then((module) => ({ default: module.CareersPage })))
 
 const ProjectsPage = lazy(() => import('./pages/resources/projects').then((module) => ({ default: module.ProjectsPage })))
 const WorkItemsPage = lazy(() => import('./pages/resources/projects').then((module) => ({ default: module.WorkItemsPage })))
@@ -159,6 +171,7 @@ const AutomationRunsPage = lazy(() => import('./pages/resources/projects').then(
 const OutboxPage = lazy(() => import('./pages/resources/projects').then((module) => ({ default: module.OutboxPage })))
 const ReportsPage = lazy(() => import('./pages/resources/projects').then((module) => ({ default: module.ReportsPage })))
 
+const MyTimelinePage = lazy(() => import('./pages/resources/projects-timeline').then((module) => ({ default: module.MyTimelinePage })))
 const ProjectDetailPage = lazy(() => import('./pages/resources/projects-workspace').then((module) => ({ default: module.ProjectDetailPage })))
 const BacklogPage = lazy(() => import('./pages/resources/projects-workspace').then((module) => ({ default: module.BacklogPage })))
 const GanttPage = lazy(() => import('./pages/resources/projects-workspace').then((module) => ({ default: module.GanttPage })))
@@ -274,6 +287,7 @@ export default function App() {
         <Route path="/register" element={<RegisterPage />} />
         <Route path="/forgot-password" element={<ForgotPasswordPage />} />
         <Route path="/reset-password" element={<ResetPasswordPage />} />
+        <Route path="/careers" element={<Page><CareersPage /></Page>} />
 
         <Route element={<ProtectedRoute />}>
           <Route index element={<Page><Dashboard /></Page>} />
@@ -372,16 +386,28 @@ export default function App() {
           <Route path="/finance/budgets" element={<Page><FinanceBudgetsPage /></Page>} />
 
           <Route path="/hr/employees" element={<Page><EmployeesPage /></Page>} />
+          <Route path="/hr/employees/:id" element={<Page><EmployeeProfilePage /></Page>} />
           <Route path="/hr/departments" element={<Page><DepartmentsPage /></Page>} />
           <Route path="/hr/attendance" element={<Page><AttendancePage /></Page>} />
+          <Route path="/hr/shifts" element={<Page><AttendanceAdminPage /></Page>} />
           <Route path="/hr/leave" element={<Page><LeavePage /></Page>} />
+          <Route path="/hr/leave-admin" element={<Page><LeaveAdminPage /></Page>} />
           <Route path="/hr/payroll" element={<Page><PayrollPage /></Page>} />
           <Route path="/hr/payslips" element={<Page><PayslipsPage /></Page>} />
           <Route path="/hr/recruitment" element={<Page><RecruitmentPage /></Page>} />
+          <Route path="/hr/recruitment-ops" element={<Page><RecruitmentOperationsPage /></Page>} />
+          <Route path="/hr/compliance" element={<Page><CompliancePage /></Page>} />
+          <Route path="/hr/statutory-registers" element={<Page><StatutoryRegistersPage /></Page>} />
+          <Route path="/hr/statutory-rules" element={<Page><StatutoryRuleSetsPage /></Page>} />
+          <Route path="/hr/reports" element={<Page><HrReportsPage /></Page>} />
+          <Route path="/hr/ess" element={<Page><EssPage /></Page>} />
+          <Route path="/hr/mss" element={<Page><MssPage /></Page>} />
+          <Route path="/hr/outbox" element={<Page><HrOutboxPage /></Page>} />
 
           <Route path="/projects" element={<Navigate to="/projects/projects" replace />} />
           <Route path="/projects/projects" element={<Page><ProjectsPage /></Page>} />
           <Route path="/projects/projects/:id" element={<Page><ProjectDetailPage /></Page>} />
+          <Route path="/projects/my-timeline" element={<Page><MyTimelinePage /></Page>} />
           <Route path="/projects/work-items" element={<Page><WorkItemsPage /></Page>} />
           <Route path="/projects/tasks" element={<Page><TasksPage /></Page>} />
           <Route path="/projects/board" element={<Page><BoardPage /></Page>} />

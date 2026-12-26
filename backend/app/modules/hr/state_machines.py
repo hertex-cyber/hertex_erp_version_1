@@ -32,12 +32,16 @@ STATE_TRANSITIONS: dict[str, dict[tuple[str, str], str]] = {
         ("review", "finalize"): "processed",
         ("processed", "pay"): "paid",
         ("processed", "close"): "closed",
+        ("paid", "close"): "closed",
     },
     "Payslip": {
         ("generated", "review"): "reviewed",
         ("reviewed", "finalize"): "posted",
         ("posted", "pay"): "paid",
         ("posted", "void"): "void",
+        ("paid", "void"): "void",
+        ("generated", "void"): "void",
+        ("reviewed", "void"): "void",
     },
     "ComplianceReport": {
         ("draft", "generate"): "generated",
@@ -67,6 +71,7 @@ STATE_TRANSITIONS: dict[str, dict[tuple[str, str], str]] = {
     "Offer": {
         ("draft", "submit"): "pending_approval",
         ("pending_approval", "approve"): "approved",
+        ("pending_approval", "reject"): "rejected",
         ("approved", "send"): "sent",
         ("sent", "decline"): "declined",
         ("sent", "expire"): "expired",
@@ -82,7 +87,7 @@ TERMINAL_STATES = {
     "ComplianceReport": {"acknowledged"},
     "Requisition": {"closed", "rejected"},
     "Application": {"accepted", "declined", "expired", "rejected"},
-    "Offer": {"accepted", "declined", "expired"},
+    "Offer": {"accepted", "declined", "expired", "rejected"},
 }
 
 

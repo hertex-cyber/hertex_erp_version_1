@@ -62,6 +62,7 @@ export function UsersPage() {
         </div>
       ),
     },
+    { key: 'menu_keys', label: 'Menus', render: (row) => (row.menu_keys?.length ? `${row.menu_keys.length} assigned` : 'Inherited') },
     { key: 'last_login_at', label: 'Last login', render: (row) => dateTimeLabel(row.last_login_at) },
     { key: 'is_active', label: 'Status', render: (row) => <Status value={row.is_active ? 'active' : 'inactive'} /> },
   ]
@@ -72,6 +73,7 @@ export function UsersPage() {
     { name: 'password', label: 'Temporary password', type: 'password', required: true, help: 'Minimum 8 characters. Share securely with the new user.' },
     { name: 'phone', label: 'Phone' },
     { name: 'role_ids', label: 'Roles', type: 'multiselect', lookup: 'roles', colSpan: 2 },
+    { name: 'menu_keys', label: 'Menu access', type: 'multiselect', lookup: 'menus', colSpan: 2, help: 'Leave empty to inherit menus from roles. Menus control navigation only; actions still require permissions from the assigned role.' },
     ...(isSuperuser
       ? [{ name: 'tenant_id', label: 'Workspace', type: 'reference', lookup: 'tenants', default: tenantId, required: true, colSpan: 2 }]
       : []),
@@ -100,6 +102,7 @@ export function UsersPage() {
         { name: 'phone', label: 'Phone' },
         { name: 'avatar_url', label: 'Avatar URL', colSpan: 2 },
         { name: 'role_ids', label: 'Roles', type: 'multiselect', lookup: 'roles', colSpan: 2 },
+        { name: 'menu_keys', label: 'Menu access', type: 'multiselect', lookup: 'menus', colSpan: 2, help: 'Leave empty to inherit menus from roles. Menus control navigation only; actions still require permissions from the assigned role.' },
         { name: 'is_active', label: 'Active', type: 'checkbox', default: true },
       ]}
       fields={fields}

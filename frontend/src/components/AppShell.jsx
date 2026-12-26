@@ -15,7 +15,7 @@ import {
 } from 'lucide-react'
 import BrandLogo from './BrandLogo'
 import { cn } from '../lib/format'
-import { NAV_GROUPS, canNavigate, filterNavGroups } from '../lib/nav'
+import { NAV_GROUPS, canNavigate, filterNavGroups, navLabel } from '../lib/nav'
 import { useAuth } from '../store/auth'
 import { Avatar, Modal } from './ui'
 
@@ -45,7 +45,7 @@ function SidebarContent({ collapsed, onNavigate, onCollapse }) {
     return [
       {
         label: 'Matches',
-        items: visible.flatMap((group) => group.items).filter((item) => item.label.toLowerCase().includes(needle)),
+        items: visible.flatMap((group) => group.items).filter((item) => navLabel(item, auth).toLowerCase().includes(needle)),
       },
     ].filter((group) => group.items.length)
   }, [auth, query])
@@ -87,12 +87,13 @@ function SidebarContent({ collapsed, onNavigate, onCollapse }) {
             <div className="space-y-0.5">
               {group.items.map((item) => {
                 const Icon = item.icon
+                const label = navLabel(item, auth)
                 return (
                   <NavLink
                     key={item.to}
                     to={item.to}
                     end={item.end}
-                    title={collapsed ? item.label : undefined}
+                    title={collapsed ? label : undefined}
                     onClick={onNavigate}
                     className={({ isActive }) =>
                       cn(
@@ -107,7 +108,7 @@ function SidebarContent({ collapsed, onNavigate, onCollapse }) {
                     {({ isActive }) => (
                       <>
                         <Icon size={17} strokeWidth={isActive ? 2.2 : 1.8} className={cn('shrink-0', isActive ? 'text-gold' : 'text-white/45 group-hover:text-white/75')} />
-                        {!collapsed && <span className="truncate">{item.label}</span>}
+                        {!collapsed && <span className="truncate">{label}</span>}
                         {!collapsed && isActive && <span className="ml-auto h-1.5 w-1.5 rounded-full bg-gold" />}
                       </>
                     )}
@@ -189,7 +190,7 @@ function CommandPalette({ open, onClose }) {
     const all = NAV_GROUPS.flatMap((group) => group.items.filter((item) => canNavigate(item, auth)))
     if (!query.trim()) return all.slice(0, 9)
     const needle = query.toLowerCase()
-    return all.filter((item) => item.label.toLowerCase().includes(needle)).slice(0, 10)
+    return all.filter((item) => navLabel(item, auth).toLowerCase().includes(needle)).slice(0, 10)
   }, [auth, query])
 
   useEffect(() => {
@@ -214,6 +215,7 @@ function CommandPalette({ open, onClose }) {
       <div className="mt-3 space-y-1">
         {items.map((item) => {
           const Icon = item.icon
+          const label = navLabel(item, auth)
           return (
             <button
               key={item.to}
@@ -225,7 +227,7 @@ function CommandPalette({ open, onClose }) {
               className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-ink-soft transition hover:bg-surface-2 hover:text-ink"
             >
               <Icon size={16} className="text-muted" />
-              {item.label}
+              {label}
             </button>
           )
         })}
@@ -271,6 +273,7 @@ export default function AppShell() {
   const [paletteOpen, setPaletteOpen] = useState(false)
   const location = useLocation()
   const { user, isSuperuser } = useAuth()
+  const can = useAuth((state) => state.can)
 
   useEffect(() => {
     setMobileOpen(false)
@@ -345,7 +348,7 @@ export default function AppShell() {
           <div className="hidden min-w-0 items-center gap-2 text-xs text-muted sm:flex">
             <span className="font-semibold text-ink-soft">Workspace</span>
             <span className="text-line">/</span>
-            <span className="truncate capitalize">{location.pathname.split('/').filter(Boolean).slice(0, 2).join(' / ') || 'Command centre'}</span>
+            <span className="truncate capitalize">{location.pathname.split('/').filter(Boolean).slice(0, 2).join(' / ') || (can('analytics.dashboard.read') ? 'Command centre' : 'My workspace')}</span>
           </div>
 
           <div className="ml-auto flex items-center gap-2">

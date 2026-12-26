@@ -778,6 +778,7 @@ async def create_user(
         phone=payload.phone,
         is_active=payload.is_active,
         is_verified=True,
+        menu_keys=normalize_menu_keys(payload.menu_keys),
         roles=roles,
     )
     db.add(db_user)
@@ -789,7 +790,7 @@ async def create_user(
         module="system",
         entity="user",
         entity_id=db_user.id,
-        changes={"email": email, "roles": [role.slug for role in roles]},
+        changes={"email": email, "roles": [role.slug for role in roles], "menu_keys": db_user.menu_keys},
         request=request,
     )
     await db.commit()
@@ -812,11 +813,14 @@ async def update_user(
     if not actor.is_superuser and db_user.tenant_id != actor.tenant_id:
         raise ForbiddenError("Cannot manage a user from another tenant")
 
-    data = payload.model_dump(exclude_unset=True, exclude={"role_ids"})
+    data = payload.model_dump(exclude_unset=True, exclude={"role_ids", "menu_keys"})
     for field, value in data.items():
         setattr(db_user, field, value)
     if payload.role_ids is not None:
         db_user.roles = await _resolve_roles(db, actor, payload.role_ids, db_user.tenant_id)
+    if payload.menu_keys is not None:
+        db_user.menu_keys = normalize_menu_keys(payload.menu_keys)
+        data["menu_keys"] = db_user.menu_keys
     await record_audit(
         db,
         user=actor,
@@ -906,7 +910,9 @@ manage_roles = require_permissions("system.role.manage")
 
 
 @roles_router.get("/menu/catalog", response_model=list[dict[str, str]])
-async def menu_catalog(actor: User = Depends(manage_roles)):
+async def menu_catalog(
+    actor: User = Depends(require_permissions("system.role.manage", "system.user.manage", "hr.employee.write")),
+):
     return [
         {"id": item["key"], "name": item["label"], **item}
         for item in MENU_MODULES

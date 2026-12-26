@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 from uuid import UUID, uuid4
 
@@ -58,7 +58,10 @@ async def test_hr_workflows_are_statutory_and_idempotent(client, auth):
     offer_id = None
     report_id = None
     period = "2098-01"
-    attendance_day = date.today().isoformat()
+    attendance_day_date = date.today()
+    while attendance_day_date.weekday() >= 5:
+        attendance_day_date -= timedelta(days=1)
+    attendance_day = attendance_day_date.isoformat()
     original_flags: dict[UUID, tuple] = {}
 
     try:
@@ -393,6 +396,47 @@ async def test_hr_workflows_are_statutory_and_idempotent(client, auth):
             json={"review_status": "accepted", "notes": "Reviewed by HR"},
         )
         assert reviewed_signal.status_code == 200, reviewed_signal.text
+
+        rejected_candidate = await client.post(
+            f"{BASE}/candidates",
+            headers=auth,
+            json={
+                "first_name": "Rejected",
+                "last_name": marker,
+                "email": f"rejected-{marker.lower()}@example.com",
+                "whatsapp_opt_in": True,
+            },
+        )
+        assert rejected_candidate.status_code == 201, rejected_candidate.text
+        rejected_application = await client.post(
+            f"{BASE}/applications",
+            headers=auth,
+            json={
+                "candidate_id": rejected_candidate.json()["id"],
+                "requisition_id": requisition_id,
+                "status": "interview",
+            },
+        )
+        assert rejected_application.status_code == 201, rejected_application.text
+        rejected_offer = await client.post(
+            f"{BASE}/applications/{rejected_application.json()['id']}/offers",
+            headers=auth,
+            json={"salary_json": {"gross_monthly": "40000.00"}},
+        )
+        assert rejected_offer.status_code == 201, rejected_offer.text
+        rejected_offer_id = rejected_offer.json()["id"]
+        rejected_offer_submit = await client.post(
+            f"{BASE}/offers/{rejected_offer_id}/submit", headers=auth
+        )
+        assert rejected_offer_submit.status_code == 200, rejected_offer_submit.text
+        rejected_offer_decision = await client.post(
+            f"{BASE}/offers/{rejected_offer_id}/decision",
+            headers=auth,
+            params={"approve": "false"},
+            json={"reason": "Budget revision"},
+        )
+        assert rejected_offer_decision.status_code == 200, rejected_offer_decision.text
+        assert rejected_offer_decision.json()["status"] == "rejected"
 
         dispatch = await client.post(f"{BASE}/outbox/dispatch", headers=auth, json={"limit": 50})
         assert dispatch.status_code == 200, dispatch.text

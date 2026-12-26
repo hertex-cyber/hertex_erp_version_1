@@ -1,3 +1,4 @@
+from calendar import monthrange
 from datetime import date, datetime, timezone
 from decimal import Decimal
 from typing import Any
@@ -5,13 +6,15 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.exceptions import ConflictError, ValidationError
+from app.core.exceptions import ConflictError, ForbiddenError, NotFoundError, ValidationError
 from app.modules.hr.models import (
+    Attendance,
     Employee,
     LeaveBalance,
     LeaveLedger,
     LeavePolicy,
     LeaveRequest,
+    PayrollRun,
 )
 from app.modules.hr.outbox import enqueue_event
 from app.modules.hr.state_machines import can_transition, next_state
@@ -27,11 +30,9 @@ def financial_year(on_date: date) -> str:
 
 
 async def _assert_period_open(db: AsyncSession, tenant_id: Any, on_date: date) -> None:
-    from app.modules.hr.models import PayrollRun
-
     period = on_date.strftime("%Y-%m")
     run = await db.scalar(
-        select(PayrollRun).where(
+        select(PayrollRun.id).where(
             PayrollRun.tenant_id == tenant_id,
             PayrollRun.period == period,
             PayrollRun.status.in_(FINALIZED_STATUSES),
@@ -39,6 +40,60 @@ async def _assert_period_open(db: AsyncSession, tenant_id: Any, on_date: date) -
     )
     if run is not None:
         raise ConflictError(f"{period} is finalized; use a payroll adjustment instead")
+
+
+def _is_working_day(day: date, include_holidays: bool) -> bool:
+    if include_holidays:
+        return True
+    return day.weekday() < 5
+
+
+def compute_leave_days(
+    start_date: date,
+    end_date: date,
+    *,
+    is_half_day: bool = False,
+    include_holidays: bool = False,
+) -> Decimal:
+    if end_date < start_date:
+        raise ValidationError("end_date must not precede start_date")
+    if is_half_day:
+        if start_date != end_date:
+            raise ValidationError("Half-day leave must start and end on the same day")
+        return Decimal("0.5")
+    count = 0
+    current = start_date
+    while current <= end_date:
+        if _is_working_day(current, include_holidays):
+            count += 1
+        current = date.fromordinal(current.toordinal() + 1)
+    if count <= 0:
+        raise ValidationError("Leave range contains no working days")
+    return Decimal(count)
+
+
+async def _policy_for_request(
+    db: AsyncSession, tenant_id: Any, leave: LeaveRequest
+) -> LeavePolicy | None:
+    if leave.policy_id is not None:
+        policy = await db.scalar(
+            select(LeavePolicy).where(
+                LeavePolicy.id == leave.policy_id,
+                LeavePolicy.tenant_id == tenant_id,
+            )
+        )
+        if policy is None:
+            raise ValidationError("Leave policy does not belong to this tenant")
+        return policy
+    return await db.scalar(
+        select(LeavePolicy)
+        .where(
+            LeavePolicy.tenant_id == tenant_id,
+            LeavePolicy.leave_type == leave.leave_type,
+            LeavePolicy.status == "active",
+        )
+        .order_by(LeavePolicy.created_at.desc())
+    )
 
 
 async def get_balance(
@@ -108,23 +163,137 @@ async def add_ledger(
         notes=notes,
         balance_after=Decimal("0"),
     )
-    if transaction_type in ("opening", "accrual", "adjustment", "encashment_reverse"):
-        balance.opening += days if transaction_type == "opening" else Decimal("0")
-        balance.accrued += days if transaction_type == "accrual" else Decimal("0")
-        balance.adjustment += days if transaction_type == "adjustment" else Decimal("0")
-    elif transaction_type in ("pending", "consume"):
-        if transaction_type == "pending":
-            balance.pending += days
-        else:
-            balance.pending = max(Decimal("0"), balance.pending - days)
-            balance.used += days
-    elif transaction_type in ("cancel", "reject"):
+    if transaction_type == "opening":
+        balance.opening += days
+    elif transaction_type == "accrual":
+        balance.accrued += days
+    elif transaction_type == "adjustment":
+        balance.adjustment += days
+    elif transaction_type == "encashment":
+        balance.adjustment -= days
+    elif transaction_type == "encashment_reverse":
+        balance.adjustment += days
+    elif transaction_type == "pending":
+        balance.pending += days
+    elif transaction_type == "consume":
         balance.pending = max(Decimal("0"), balance.pending - days)
+        balance.used += days
+    elif transaction_type in ("cancel", "reject", "release"):
+        balance.pending = max(Decimal("0"), balance.pending - days)
+    elif transaction_type == "reverse_consumption":
+        balance.used = max(Decimal("0"), balance.used - days)
+    else:
+        raise ValidationError(f"Unsupported leave ledger transaction: {transaction_type}")
     recompute_balance(balance)
     entry.balance_after = balance.available
     db.add(entry)
     await db.flush()
     return entry
+
+
+async def _has_overlap(
+    db: AsyncSession, leave: LeaveRequest, *, exclude_id: Any = None
+) -> bool:
+    stmt = select(LeaveRequest.id).where(
+        LeaveRequest.tenant_id == leave.tenant_id,
+        LeaveRequest.employee_id == leave.employee_id,
+        LeaveRequest.status.in_(("pending", "approved", "consumed")),
+        LeaveRequest.start_date <= leave.end_date,
+        LeaveRequest.end_date >= leave.start_date,
+    )
+    if exclude_id is not None:
+        stmt = stmt.where(LeaveRequest.id != exclude_id)
+    return (await db.scalar(stmt.limit(1))) is not None
+
+
+async def create_leave_request(
+    db: AsyncSession, user: User, data: dict[str, Any]
+) -> LeaveRequest:
+    employee = await db.scalar(
+        select(Employee).where(
+            Employee.id == data["employee_id"],
+            Employee.tenant_id == user.tenant_id,
+        )
+    )
+    if employee is None:
+        raise NotFoundError("Employee not found")
+    leave = LeaveRequest(
+        tenant_id=user.tenant_id,
+        created_by_id=user.id,
+        employee_id=employee.id,
+        leave_type=data.get("leave_type") or "casual",
+        start_date=data["start_date"],
+        end_date=data["end_date"],
+        reason=data.get("reason"),
+        status="draft",
+        policy_id=data.get("policy_id"),
+        is_half_day=bool(data.get("is_half_day", False)),
+        half_day_part=data.get("half_day_part"),
+        attachment_document_id=data.get("attachment_document_id"),
+    )
+    if leave.is_half_day and not leave.half_day_part:
+        raise ValidationError("half_day_part is required for half-day leave")
+    policy = await _policy_for_request(db, leave.tenant_id, leave)
+    if policy is not None:
+        if policy.status != "active":
+            raise ValidationError("Leave policy is not active")
+        if policy.leave_type != leave.leave_type:
+            raise ValidationError("Leave policy does not match leave type")
+        leave.policy_id = policy.id
+    leave.days = compute_leave_days(
+        leave.start_date,
+        leave.end_date,
+        is_half_day=leave.is_half_day,
+        include_holidays=bool(policy.include_holidays) if policy else False,
+    )
+    if await _has_overlap(db, leave):
+        raise ConflictError("Leave request overlaps an existing pending or approved request")
+    db.add(leave)
+    await db.flush()
+    if data.get("status") == "pending":
+        await submit_leave(db, user, leave)
+    return leave
+
+
+async def update_leave_request(
+    db: AsyncSession, user: User, leave: LeaveRequest, data: dict[str, Any]
+) -> LeaveRequest:
+    if leave.status != "draft":
+        raise ConflictError("Only draft leave requests can be edited")
+    for field in (
+        "leave_type",
+        "start_date",
+        "end_date",
+        "reason",
+        "policy_id",
+        "is_half_day",
+        "half_day_part",
+        "attachment_document_id",
+    ):
+        if field in data:
+            setattr(leave, field, data[field])
+    if leave.end_date < leave.start_date:
+        raise ValidationError("end_date must not precede start_date")
+    if leave.is_half_day and not leave.half_day_part:
+        raise ValidationError("half_day_part is required for half-day leave")
+    policy = await _policy_for_request(db, leave.tenant_id, leave)
+    if policy is not None:
+        if policy.status != "active":
+            raise ValidationError("Leave policy is not active")
+        if policy.leave_type != leave.leave_type:
+            raise ValidationError("Leave policy does not match leave type")
+        leave.policy_id = policy.id
+    leave.days = compute_leave_days(
+        leave.start_date,
+        leave.end_date,
+        is_half_day=leave.is_half_day,
+        include_holidays=bool(policy.include_holidays) if policy else False,
+    )
+    if await _has_overlap(db, leave, exclude_id=leave.id):
+        raise ConflictError("Leave request overlaps an existing pending or approved request")
+    leave.version += 1
+    await db.flush()
+    return leave
 
 
 async def submit_leave(db: AsyncSession, user: User, leave: LeaveRequest) -> LeaveRequest:
@@ -136,22 +305,31 @@ async def submit_leave(db: AsyncSession, user: User, leave: LeaveRequest) -> Lea
         raise ConflictError("Only draft leave requests can be submitted")
     if leave.end_date < leave.start_date:
         raise ValidationError("end_date must not precede start_date")
-    policy = None
-    if leave.policy_id is not None:
-        policy = await db.get(LeavePolicy, leave.policy_id)
-    leave_type = leave.leave_type
-    if policy is not None and policy.leave_type != leave_type:
-        raise ValidationError("Leave policy does not match leave type")
-    if leave_type not in ("unpaid", "loss_of_pay"):
+    policy = await _policy_for_request(db, leave.tenant_id, leave)
+    if policy is not None:
+        if policy.status != "active":
+            raise ValidationError("Leave policy is not active")
+        if policy.leave_type != leave.leave_type:
+            raise ValidationError("Leave policy does not match leave type")
+        leave.policy_id = policy.id
+    leave.days = compute_leave_days(
+        leave.start_date,
+        leave.end_date,
+        is_half_day=leave.is_half_day,
+        include_holidays=bool(policy.include_holidays) if policy else False,
+    )
+    if await _has_overlap(db, leave, exclude_id=leave.id):
+        raise ConflictError("Leave request overlaps an existing pending or approved request")
+    if leave.leave_type not in ("unpaid", "loss_of_pay"):
         fy = financial_year(leave.start_date)
-        balance = await get_balance(db, leave.tenant_id, leave.employee_id, leave_type, fy)
+        balance = await get_balance(db, leave.tenant_id, leave.employee_id, leave.leave_type, fy)
         if balance.available < leave.days:
-            raise ConflictError(f"Insufficient {leave_type} leave balance")
+            raise ConflictError(f"Insufficient {leave.leave_type} leave balance")
         await add_ledger(
             db,
             leave.tenant_id,
             leave.employee_id,
-            leave_type,
+            leave.leave_type,
             fy,
             "pending",
             leave.days,
@@ -164,6 +342,49 @@ async def submit_leave(db: AsyncSession, user: User, leave: LeaveRequest) -> Lea
     return leave
 
 
+async def sync_leave_attendance(
+    db: AsyncSession, user: User, leave: LeaveRequest, *, apply: bool
+) -> None:
+    policy = await _policy_for_request(db, leave.tenant_id, leave)
+    include_holidays = bool(policy.include_holidays) if policy else False
+    current = leave.start_date
+    while current <= leave.end_date:
+        if not _is_working_day(current, include_holidays):
+            current = date.fromordinal(current.toordinal() + 1)
+            continue
+        summary = await db.scalar(
+            select(Attendance).where(
+                Attendance.tenant_id == leave.tenant_id,
+                Attendance.employee_id == leave.employee_id,
+                Attendance.work_date == current,
+            )
+        )
+        if apply:
+            if summary is None:
+                summary = Attendance(
+                    tenant_id=leave.tenant_id,
+                    created_by_id=user.id,
+                    employee_id=leave.employee_id,
+                    work_date=current,
+                    status="leave",
+                    source="leave",
+                    notes=f"Leave request {leave.id}",
+                )
+                db.add(summary)
+            elif summary.source == "leave" or (
+                not summary.worked_minutes and summary.first_punch_at is None
+            ):
+                summary.status = "leave"
+                summary.source = "leave"
+                summary.notes = f"Leave request {leave.id}"
+                summary.version = (summary.version or 0) + 1
+        else:
+            if summary is not None and summary.source == "leave" and not summary.worked_minutes:
+                await db.delete(summary)
+        current = date.fromordinal(current.toordinal() + 1)
+    await db.flush()
+
+
 async def approve_leave(
     db: AsyncSession, user: User, leave: LeaveRequest, *, reason: str | None = None
 ) -> LeaveRequest:
@@ -172,10 +393,18 @@ async def approve_leave(
     if not can_transition("LeaveRequest", leave.status, "approve"):
         raise ConflictError("Only pending leave requests can be approved")
     await _assert_period_open(db, leave.tenant_id, leave.start_date)
+    employee = await db.get(Employee, leave.employee_id)
+    if (
+        employee is not None
+        and employee.user_id is not None
+        and employee.user_id == user.id
+        and not user.is_superuser
+    ):
+        raise ForbiddenError("Employees cannot approve their own leave requests")
     if leave.leave_type not in ("unpaid", "loss_of_pay"):
         fy = financial_year(leave.start_date)
         balance = await get_balance(db, leave.tenant_id, leave.employee_id, leave.leave_type, fy)
-        if balance.available < leave.days:
+        if balance.used + balance.pending < leave.days and balance.available < leave.days:
             raise ConflictError(f"Insufficient {leave.leave_type} leave balance")
         await add_ledger(
             db,
@@ -195,6 +424,7 @@ async def approve_leave(
     leave.approved_at = datetime.now(timezone.utc)
     leave.rejection_reason = None
     leave.version += 1
+    await sync_leave_attendance(db, user, leave, apply=True)
     await db.flush()
     await enqueue_event(
         db,
@@ -206,6 +436,17 @@ async def approve_leave(
         idempotency_key=f"leave.approved:{leave.id}",
         immediate=True,
     )
+    return leave
+
+
+async def consume_leave(db: AsyncSession, user: User, leave: LeaveRequest) -> LeaveRequest:
+    if leave.status == "consumed":
+        return leave
+    if not can_transition("LeaveRequest", leave.status, "consume"):
+        raise ConflictError("Only approved leave requests can be consumed")
+    leave.status = next_state("LeaveRequest", leave.status, "consume")
+    leave.version += 1
+    await db.flush()
     return leave
 
 
@@ -244,23 +485,27 @@ async def cancel_leave(
     if leave.status not in ("pending", "approved"):
         raise ConflictError("Only pending or approved leave requests can be cancelled")
     await _assert_period_open(db, leave.tenant_id, leave.start_date)
-    if leave.status == "pending" and leave.leave_type not in ("unpaid", "loss_of_pay"):
+    if leave.leave_type not in ("unpaid", "loss_of_pay"):
+        transaction = "cancel" if leave.status == "pending" else "reverse_consumption"
         await add_ledger(
             db,
             leave.tenant_id,
             leave.employee_id,
             leave.leave_type,
             financial_year(leave.start_date),
-            "cancel",
+            transaction,
             leave.days,
             reference_type="LeaveRequest",
             reference_id=leave.id,
             notes=reason,
         )
+    was_approved = leave.status == "approved"
     leave.status = next_state("LeaveRequest", leave.status, "cancel")
     leave.cancelled_at = datetime.now(timezone.utc)
     leave.rejection_reason = reason
     leave.version += 1
+    if was_approved:
+        await sync_leave_attendance(db, user, leave, apply=False)
     await db.flush()
     return leave
 
@@ -320,16 +565,30 @@ async def accrue_policy(
             )
         ).all()
     )
+    month_key = f"accrual:{fy}:{as_of.strftime('%Y-%m')}"
     accrued = 0
     for employee in rows:
         if employee.date_of_joining and employee.date_of_joining > as_of:
             continue
-        if policy.max_days is not None:
-            current = await get_balance(
-                db, policy.tenant_id, employee.id, policy.leave_type, fy
+        if employee.date_of_exit and employee.date_of_exit < as_of:
+            continue
+        current = await get_balance(
+            db, policy.tenant_id, employee.id, policy.leave_type, fy
+        )
+        existing = await db.scalar(
+            select(LeaveLedger.id).where(
+                LeaveLedger.tenant_id == policy.tenant_id,
+                LeaveLedger.employee_id == employee.id,
+                LeaveLedger.leave_type == policy.leave_type,
+                LeaveLedger.financial_year == fy,
+                LeaveLedger.transaction_type == "accrual",
+                LeaveLedger.notes == month_key,
             )
-            if current.accrued >= policy.max_days:
-                continue
+        )
+        if existing is not None:
+            continue
+        if policy.max_days is not None and current.accrued >= policy.max_days:
+            continue
         await add_ledger(
             db,
             policy.tenant_id,
@@ -340,6 +599,7 @@ async def accrue_policy(
             money(policy.accrual_rate),
             reference_type="LeavePolicy",
             reference_id=policy.id,
+            notes=month_key,
         )
         accrued += 1
     return {
@@ -347,6 +607,7 @@ async def accrue_policy(
         "financial_year": fy,
         "employees_accrued": accrued,
         "days_per_employee": str(policy.accrual_rate),
+        "period": as_of.strftime("%Y-%m"),
     }
 
 

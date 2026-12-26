@@ -88,7 +88,7 @@ const ACCESS_OVERRIDES = {
   '/settings/organisation': { menu: 'settings', permission: 'settings.setting.read' },
   '/settings/localisation': { menu: 'settings', permission: 'settings.setting.read' },
   '/settings/modules': { menu: 'settings', permission: 'settings.setting.read' },
-  '/settings/security': {},
+  '/settings/security': { menu: null },
   '/settings/sequences': { menu: 'settings', permission: 'settings.sequence.read' },
   '/projects': { menu: 'projects' },
   '/projects/tasks': { menu: 'projects', permission: 'projects.workitem.read' },
@@ -103,6 +103,11 @@ export function menuForPath(path = '') {
 
 export function featureForMenu(menu) {
   return MENU_FEATURES[menu] ?? null
+}
+
+export function navLabel(item, auth) {
+  if (item?.to === '/' && auth?.can && !auth.can('analytics.dashboard.read')) return 'My workspace'
+  return item?.label
 }
 
 export function canNavigate(item, auth) {
@@ -126,11 +131,12 @@ export function describePath(path = '') {
   if (exact) return exact
   if (ACCESS_OVERRIDES[normalized]) {
     const override = ACCESS_OVERRIDES[normalized]
+    const menu = 'menu' in override ? override.menu : menuForPath(normalized)
     return {
       to: normalized,
-      menu: override.menu ?? menuForPath(normalized),
+      menu,
       permission: override.permission ?? null,
-      feature: override.feature ?? featureForMenu(override.menu ?? menuForPath(normalized)),
+      feature: override.feature ?? (menu ? featureForMenu(menu) : null),
     }
   }
   const prefixes = items
@@ -146,7 +152,7 @@ const RAW_NAV_GROUPS = [
   {
     label: 'Overview',
     items: [
-      { label: 'Command centre', to: '/', icon: LayoutDashboard, end: true, permission: 'analytics.dashboard.read' },
+      { label: 'Command centre', to: '/', icon: LayoutDashboard, end: true },
       { label: 'AI assistant', to: '/assistant', icon: Sparkles, permission: 'ai.assistant.use' },
     ],
   },
@@ -264,18 +270,29 @@ const RAW_NAV_GROUPS = [
     label: 'People',
     items: [
       { label: 'Employees', to: '/hr/employees', icon: UserRound, permission: 'hr.employee.read' },
+      { label: 'My self-service', to: '/hr/ess', icon: UserRound, permission: 'hr.ess.use' },
+      { label: 'Team approvals', to: '/hr/mss', icon: Users, permission: 'hr.mss.use' },
       { label: 'Departments', to: '/hr/departments', icon: Building2, permission: 'hr.department.read' },
       { label: 'Attendance', to: '/hr/attendance', icon: CalendarCheck, permission: 'hr.attendance.read' },
+      { label: 'Shifts & holidays', to: '/hr/shifts', icon: CalendarCheck, permission: 'hr.attendance.read' },
       { label: 'Leave requests', to: '/hr/leave', icon: CalendarDays, permission: 'hr.leaverequest.read' },
+      { label: 'Leave administration', to: '/hr/leave-admin', icon: CalendarDays, permission: 'hr.leavepolicy.read' },
       { label: 'Payroll', to: '/hr/payroll', icon: Wallet, permission: 'hr.payrollrun.read' },
       { label: 'Payslips', to: '/hr/payslips', icon: FileText, permission: 'hr.payslip.read' },
       { label: 'Hiring pipeline', to: '/hr/recruitment', icon: BriefcaseBusiness, permission: 'hr.recruitment.read' },
+      { label: 'Recruitment operations', to: '/hr/recruitment-ops', icon: BriefcaseBusiness, permission: 'hr.recruitment.read' },
+      { label: 'Compliance', to: '/hr/compliance', icon: ShieldCheck, permission: 'hr.compliancereport.read' },
+      { label: 'Statutory registers', to: '/hr/statutory-registers', icon: ShieldCheck, permission: 'hr.compliance.read' },
+      { label: 'Statutory rules', to: '/hr/statutory-rules', icon: FileText, permission: 'hr.statutoryruleset.read' },
+      { label: 'HR reports', to: '/hr/reports', icon: BarChart3, permission: 'hr.employee.read' },
+      { label: 'HR outbox', to: '/hr/outbox', icon: ClipboardList, permission: 'hr.outbox.read' },
     ],
   },
   {
     label: 'Project delivery',
     items: [
       { label: 'Projects', to: '/projects/projects', icon: FolderKanban, permission: 'projects.project.read' },
+      { label: 'My timeline', to: '/projects/my-timeline', icon: CalendarRange, permission: 'projects.project.read' },
       { label: 'Work items', to: '/projects/work-items', icon: ListChecks, permission: 'projects.workitem.read' },
       { label: 'Backlog', to: '/projects/backlog', icon: ClipboardList, permission: 'projects.workitem.read' },
       { label: 'Gantt & baselines', to: '/projects/gantt', icon: CalendarRange, permission: 'projects.schedule.read' },

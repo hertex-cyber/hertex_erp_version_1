@@ -315,6 +315,8 @@ EXTRA_PERMISSIONS: dict[str, tuple[str, str, str]] = {
     "hr.employee.sensitive.read": ("hr", "read", "Read employee statutory and bank identifiers"),
     "hr.outbox.dispatch": ("hr", "dispatch", "Dispatch HR outbox events"),
     "hr.outbox.retry": ("hr", "retry", "Retry failed HR outbox events"),
+    "hr.ess.use": ("hr", "self", "Use employee self-service profile, leave, attendance and payslips"),
+    "hr.mss.use": ("hr", "approve", "Use manager self-service team and approval inbox"),
 }
 
 
@@ -388,6 +390,7 @@ def role_templates() -> dict[str, dict]:
     }
     pmo = (projects - {"projects.billing.post"}) | common | hr_reads | {
         "finance.report.read",
+        "hr.ess.use",
     }
     manager = {
         "settings.setting.read",
@@ -416,7 +419,7 @@ def role_templates() -> dict[str, dict]:
         "projects.attachment.read", "projects.attachment.create",
         "projects.approval.read", "projects.approval.create",
         "projects.ai.read", "projects.report.read",
-    } | common | hr_reads
+    } | common | hr_reads | {"hr.ess.use", "hr.mss.use"}
     finance_role = finance | common | {
         "projects.finance.read",
         "projects.billing.read", "projects.billing.create", "projects.billing.update",
@@ -432,6 +435,8 @@ def role_templates() -> dict[str, dict]:
         "hr.compliance.read", "hr.statutoryruleset.read", "hr.statutoryrule.read",
     }
     hr_role = hr | common | {
+        "hr.ess.use",
+        "hr.mss.use",
         "projects.resource.read",
         "projects.capacitycalendar.read",
         "projects.workload.read",
@@ -446,7 +451,7 @@ def role_templates() -> dict[str, dict]:
         "projects.comment.read", "projects.comment.create", "projects.comment.update",
         "projects.statusupdate.read", "projects.attachment.read", "projects.attachment.create",
         "projects.approval.read", "projects.ai.read",
-    } | common | hr_reads
+    } | {"ai.assistant.use", "hr.ess.use", "hr.payslip.self"}
     guest = {
         "projects.project.read",
         "projects.milestone.read",

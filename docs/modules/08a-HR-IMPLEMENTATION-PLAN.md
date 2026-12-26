@@ -1,9 +1,11 @@
 # Hertex ERP — HR Module Implementation Plan
 
-**Status:** planned · **Owner:** backend + frontend + compliance reviewer · **Date:** 2026-11-17
+**Status:** in progress — P0, core P1 compliance/outbox and enterprise P1 extension slice implemented; remaining P1/P2 hardening pending · **Owner:** backend + frontend + compliance reviewer · **Updated:** 2026-12-26
 **Scope:** employee lifecycle, attendance/ESSL import, leave, statutory payroll, payslips, compliance reporting, recruitment pipelines, HR integrations, and HR AI.
 **Benchmarks:** Zoho People/Payroll/Recruit, SAP SuccessFactors Employee Central/Payroll/Recruiting, Tally + Excel + WhatsApp, Odoo HR/Payroll.
 **Normative base:** `docs/modules/00-MASTER-ARCHITECTURE.md`; this plan must not contradict invariants I1–I6, the 13-event catalogue, 52-table ownership, state-machine rules, AI tiers A1–A5, or D2/D3/D4 decisions.
+
+**Implementation status (updated 2026-12-26):** P0 remediation, core P1 compliance/outbox slices and the enterprise P1 extension slice are implemented and regression-verified (backend 303 passed, 1 skipped; frontend 60 passed/build green; migrations `e2f3a4b5c6d7` and `f3a4b5c6d7e8` at head). Payroll uses effective-dated verified statutory rules, attendance/LOP/proration/overtime, immutable payslips with adjustment/void replacement paths, balanced accrual/payment/remittance journals, report exports and challan reconciliation. Employee lifecycle/profile/movements/rehire/documents/exit-settlement/provisioning, leave ledger/reservation/cancel/release/calendar/carry-forward/encashment, shifts/holidays/rosters/comp-off/regularization, recruitment consent/outbox/public careers/interview scheduling/offer expiry, ESS/MSS, statutory registers/Form 16/gratuity, bank export/remittance/cost-centre allocation, HR reports/adverse-impact analytics, HR Celery sweep and dedicated HR workspace/talent UI surfaces are in place. Remaining advanced P1/P2 work: full TDS declaration/proof verification, production ESSL/device import with retries, external e-sign/channel delivery hardening, deeper org-chart/position workflows, Playwright HR E2E and production runbook/cutover validation. See `docs/modules/08b-HR-PRODUCTION-GAP-ANALYSIS.md`.
 
 ---
 

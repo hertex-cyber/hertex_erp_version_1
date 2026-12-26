@@ -135,7 +135,7 @@ export default function ResourcePage({
   createEndpoint,
   permission,
   columns,
-  fields,
+  fields = [],
   editFields,
   searchPlaceholder = 'Search…',
   filters = [],
@@ -184,7 +184,7 @@ export default function ResourcePage({
   const [deleting, setDeleting] = useState(false)
   const idempotencyKey = useRef(null)
 
-  const formFields = editing ? editFields ?? fields : fields
+  const formFields = (editing ? editFields ?? fields : fields) ?? []
 
   const load = useCallback(
     async (options = {}) => {

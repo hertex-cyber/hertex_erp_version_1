@@ -3,6 +3,8 @@ from celery import Celery
 from app.core.config import settings
 from app.tasks.crm_sweeps import BEAT_SCHEDULE as CRM_BEAT_SCHEDULE
 from app.tasks.crm_sweeps import register as register_crm_sweeps
+from app.tasks.hr_sweeps import BEAT_SCHEDULE as HR_BEAT_SCHEDULE
+from app.tasks.hr_sweeps import register as register_hr_sweeps
 from app.tasks.marketing_sweeps import BEAT_SCHEDULE as MARKETING_BEAT_SCHEDULE
 from app.tasks.marketing_sweeps import register as register_marketing_sweeps
 from app.tasks.settings_sweeps import BEAT_SCHEDULE
@@ -21,6 +23,7 @@ register_settings_sweeps(celery_app)
 register_crm_sweeps(celery_app)
 register_support_sweeps(celery_app)
 register_marketing_sweeps(celery_app)
+register_hr_sweeps(celery_app)
 
 celery_app.conf.update(
     task_serializer="json",
@@ -49,5 +52,6 @@ celery_app.conf.update(
         **CRM_BEAT_SCHEDULE,
         **SUPPORT_BEAT_SCHEDULE,
         **MARKETING_BEAT_SCHEDULE,
+        **HR_BEAT_SCHEDULE,
     },
 )

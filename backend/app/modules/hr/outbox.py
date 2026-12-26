@@ -67,7 +67,7 @@ async def dispatch_outbox(
     stmt = (
         select(HrOutboxEvent)
         .where(
-            HrOutboxEvent.status == "pending",
+            HrOutboxEvent.status.in_(("pending", "failed")),
             HrOutboxEvent.next_attempt_at.is_(None)
             | (HrOutboxEvent.next_attempt_at <= utcnow()),
             HrOutboxEvent.event_name.not_like(f"{IDEMPOTENCY_EVENT_PREFIX}%"),
@@ -82,6 +82,8 @@ async def dispatch_outbox(
     for event in events:
         event.attempts += 1
         try:
+            if event.event_name == "recruitment.notification.requested":
+                await _deliver_recruitment_notification(db, event)
             await publish(event.event_name, event.payload)
             event.status = "published"
             event.published_at = utcnow()
@@ -98,6 +100,37 @@ async def dispatch_outbox(
                 result["failed"] += 1
     await db.flush()
     return result
+
+
+async def _deliver_recruitment_notification(db: AsyncSession, event: HrOutboxEvent) -> None:
+    from app.modules.hr.models import RecruitmentActivity
+    from app.modules.integrations.service import send_message
+
+    payload = event.payload or {}
+    activity_id = payload.get("activity_id") or str(event.aggregate_id)
+    activity = await db.get(RecruitmentActivity, UUID(activity_id))
+    if activity is None:
+        return
+    try:
+        message = await send_message(
+            db,
+            tenant_id=event.tenant_id,
+            channel=str(payload.get("channel", "email")).lower(),
+            to=str(payload.get("to", "")),
+            body=str(payload.get("body", "")),
+            template=payload.get("template"),
+            module="hr",
+            related_id=activity.id,
+            payload={"activity_id": str(activity.id), "purpose": payload.get("purpose", "hr")},
+        )
+    except Exception as exc:
+        activity.status = "failed"
+        raise exc
+    activity.message_id = message.id
+    activity.status = "sent" if message.status in ("sent", "queued") else message.status
+    if activity.status == "sent":
+        activity.sent_at = utcnow()
+    await db.flush()
 
 
 async def idempotency_lookup(

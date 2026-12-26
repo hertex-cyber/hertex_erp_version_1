@@ -18,6 +18,7 @@ from app.core.deps import get_current_user, require_permissions
 from app.core.exceptions import ConflictError, ForbiddenError, ValidationError
 from app.core.schemas import Page
 from app.db.session import AsyncSessionLocal, get_db
+from app.modules.hr.models import Employee
 from app.modules.identity.models import User
 from app.modules.projects import models as m
 from app.modules.projects import workflows as wf
@@ -76,8 +77,10 @@ from app.modules.projects.services import (
     guard_immutable,
     guard_no_double_billing,
     guard_project_completion,
+    employee_project_clause,
     guard_resource_scope,
     guard_reviewer_not_assignee,
+    project_scope_clause,
     guard_self_approval,
     guard_subtask_completion,
     guard_update_fields,
@@ -178,6 +181,7 @@ ProjectCRUD = CRUDService(
     m.Project,
     search_fields=("name", "code", "number"),
     filter_fields=("status", "health", "priority", "portfolio_id", "program_id"),
+    scope_filter=project_scope_clause,
 )
 
 DONE_STATUSES = {"done", "accepted", "closed", "cancelled", "paid", "invoiced"}
@@ -513,6 +517,9 @@ async def list_projects(
             stmt = stmt.where(m.Project.is_active.is_(True))
         if user.tenant_id and not user.is_superuser:
             stmt = stmt.where(m.Project.tenant_id == user.tenant_id)
+        scope_clause = await project_scope_clause(db, user, m.Project)
+        if scope_clause is not None:
+            stmt = stmt.where(scope_clause)
         if q:
             pattern = f"%{q}%"
             stmt = stmt.where(
@@ -543,6 +550,185 @@ async def list_projects(
         "page": page,
         "size": size,
         "pages": max(1, (total + size - 1) // size),
+    }
+
+
+@router.get("/my-timeline", response_model=Any)
+async def my_project_timeline(
+    user: User = Depends(require_permissions("projects.project.read")),
+    db: AsyncSession = Depends(get_db),
+):
+    employee_id = await resolve_employee_id(db, user)
+    if employee_id is None:
+        return {
+            "employee": None,
+            "projects": [],
+            "tasks": [],
+            "milestones": [],
+            "time_entries": [],
+            "timesheets": [],
+            "summary": {"projects": 0, "tasks": 0, "open_tasks": 0, "logged_hours": 0, "timesheets": 0},
+        }
+    employee = await db.get(Employee, employee_id)
+    project_stmt = (
+        select(m.Project)
+        .where(
+            m.Project.is_active.is_(True),
+            employee_project_clause(user, employee_id),
+        )
+        .order_by(m.Project.name.asc())
+    )
+    if user.tenant_id and not user.is_superuser:
+        project_stmt = project_stmt.where(m.Project.tenant_id == user.tenant_id)
+    projects = list((await db.scalars(project_stmt)).all())
+    project_ids = [project.id for project in projects]
+    project_names = {project.id: project.name for project in projects}
+
+    managed_projects = select(m.Project.id).where(
+        or_(
+            m.Project.manager_employee_id == employee_id,
+            m.Project.manager_id == user.id,
+        )
+    )
+    task_stmt = select(m.Task).where(
+        m.Task.is_active.is_(True),
+        or_(
+            m.Task.employee_id == employee_id,
+            m.Task.assignee_id == user.id,
+            m.Task.project_id.in_(managed_projects),
+        ),
+    )
+    if user.tenant_id and not user.is_superuser:
+        task_stmt = task_stmt.where(m.Task.tenant_id == user.tenant_id)
+    tasks = list((await db.scalars(task_stmt.order_by(m.Task.due_date.asc(), m.Task.created_at.desc()))).all())
+    task_titles = {task.id: task.title for task in tasks}
+    task_projects = {task.id: task.project_id for task in tasks}
+
+    time_stmt = select(m.ProjectTimeEntry).where(m.ProjectTimeEntry.employee_id == employee_id)
+    if user.tenant_id and not user.is_superuser:
+        time_stmt = time_stmt.where(m.ProjectTimeEntry.tenant_id == user.tenant_id)
+    time_entries = list(
+        (await db.scalars(time_stmt.order_by(m.ProjectTimeEntry.entry_date.desc(), m.ProjectTimeEntry.created_at.desc()).limit(200))).all()
+    )
+    if time_entries:
+        missing_task_ids = {entry.work_item_id for entry in time_entries if entry.work_item_id not in task_titles}
+        if missing_task_ids:
+            extra_stmt = select(m.Task).where(m.Task.id.in_(missing_task_ids))
+            if user.tenant_id and not user.is_superuser:
+                extra_stmt = extra_stmt.where(m.Task.tenant_id == user.tenant_id)
+            extra_tasks = list((await db.scalars(extra_stmt)).all())
+            for task in extra_tasks:
+                task_titles[task.id] = task.title
+                task_projects[task.id] = task.project_id
+                if task.project_id not in project_names:
+                    extra_project = await db.get(m.Project, task.project_id)
+                    project_names[task.project_id] = extra_project.name if extra_project else None
+
+    milestone_stmt = select(m.ProjectMilestone).where(m.ProjectMilestone.project_id.in_(project_ids)) if project_ids else None
+    milestones = []
+    if milestone_stmt is not None:
+        if user.tenant_id and not user.is_superuser:
+            milestone_stmt = milestone_stmt.where(m.ProjectMilestone.tenant_id == user.tenant_id)
+        milestones = list((await db.scalars(milestone_stmt.order_by(m.ProjectMilestone.due_date.asc()))).all())
+
+    timesheet_stmt = select(m.ProjectTimesheet).where(m.ProjectTimesheet.employee_id == employee_id)
+    if user.tenant_id and not user.is_superuser:
+        timesheet_stmt = timesheet_stmt.where(m.ProjectTimesheet.tenant_id == user.tenant_id)
+    timesheets = list(
+        (await db.scalars(timesheet_stmt.order_by(m.ProjectTimesheet.week_start.desc()).limit(24))).all()
+    )
+
+    def iso(value):
+        return value.isoformat() if value is not None else None
+
+    def num(value):
+        return float(value) if value is not None else 0
+
+    open_statuses = {"backlog", "todo", "in_progress", "blocked", "in_review"}
+    logged_hours = sum(num(entry.hours) for entry in time_entries)
+    return {
+        "employee": {
+            "id": str(employee_id),
+            "name": f"{getattr(employee, 'first_name', '')} {getattr(employee, 'last_name', '') or ''}".strip(),
+            "email": getattr(employee, "email", user.email),
+        },
+        "projects": [
+            {
+                "id": str(project.id),
+                "name": project.name,
+                "code": project.code,
+                "number": project.number,
+                "status": project.status,
+                "health": project.health,
+                "start_date": iso(project.start_date),
+                "end_date": iso(project.end_date),
+                "role": "manager" if (
+                    project.manager_employee_id == employee_id or project.manager_id == user.id
+                ) else "member",
+            }
+            for project in projects
+        ],
+        "tasks": [
+            {
+                "id": str(task.id),
+                "project_id": str(task.project_id),
+                "project_name": project_names.get(task.project_id),
+                "title": task.title,
+                "number": task.number,
+                "status": task.status,
+                "priority": task.priority,
+                "work_item_type": task.work_item_type,
+                "start_date": iso(task.start_date),
+                "due_date": iso(task.due_date),
+                "estimated_hours": num(task.estimated_hours),
+                "actual_hours": num(task.actual_hours),
+                "remaining_hours": num(task.remaining_hours),
+            }
+            for task in tasks
+        ],
+        "milestones": [
+            {
+                "id": str(milestone.id),
+                "project_id": str(milestone.project_id),
+                "project_name": project_names.get(milestone.project_id),
+                "name": milestone.name,
+                "due_date": iso(milestone.due_date),
+                "status": milestone.status,
+            }
+            for milestone in milestones
+        ],
+        "time_entries": [
+            {
+                "id": str(entry.id),
+                "work_item_id": str(entry.work_item_id),
+                "work_item_title": task_titles.get(entry.work_item_id),
+                "project_id": str(task_projects[entry.work_item_id]) if task_projects.get(entry.work_item_id) else None,
+                "project_name": project_names.get(task_projects.get(entry.work_item_id)),
+                "entry_date": iso(entry.entry_date),
+                "hours": num(entry.hours),
+                "status": entry.status,
+                "billable": entry.billable,
+                "description": entry.description,
+            }
+            for entry in time_entries
+        ],
+        "timesheets": [
+            {
+                "id": str(sheet.id),
+                "week_start": iso(sheet.week_start),
+                "status": sheet.status,
+                "total_hours": num(sheet.total_hours),
+                "billable_hours": num(sheet.billable_hours),
+            }
+            for sheet in timesheets
+        ],
+        "summary": {
+            "projects": len(projects),
+            "tasks": len(tasks),
+            "open_tasks": sum(1 for task in tasks if task.status in open_statuses),
+            "logged_hours": logged_hours,
+            "timesheets": len(timesheets),
+        },
     }
 
 
@@ -1786,6 +1972,9 @@ async def search_work_items(
     stmt = select(m.Task).where(m.Task.is_active.is_(True))
     if user.tenant_id and not user.is_superuser:
         stmt = stmt.where(m.Task.tenant_id == user.tenant_id)
+    scope_clause = await project_scope_clause(db, user, m.Task)
+    if scope_clause is not None:
+        stmt = stmt.where(scope_clause)
     stmt = apply_filter(stmt, "Task", dsl_filter, user).limit(limit)
     items = list((await db.scalars(stmt)).all())
     return [_serialize(m.Task, item, user) for item in items]
@@ -2270,6 +2459,7 @@ def _include(
         immutable=immutable,
         update_guard=update_guard,
         delete_guard=delete_guard,
+        scope_filter=project_scope_clause,
         idempotency_hooks=(idempotency_lookup, idempotency_store),
     )
     router.include_router(child)
