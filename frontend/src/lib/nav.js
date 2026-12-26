@@ -434,3 +434,208 @@ export const NAV_GROUPS = RAW_NAV_GROUPS.map((group) => ({
     return { ...item, menu, feature: item.feature ?? featureForMenu(menu) }
   }),
 }))
+
+/* Two-tier navigation: top-level domain tabs map to scoped, collapsible sidebar sections.
+ * Sections list the preferred order; any item not listed falls through to a "More" section,
+ * so adding a new route never hides it from the navigation. */
+const DOMAIN_DEFINITIONS = [
+  {
+    key: 'overview',
+    label: 'Overview',
+    tabLabel: 'Home',
+    icon: LayoutDashboard,
+    groups: ['Overview'],
+    sections: [],
+  },
+  {
+    key: 'crm',
+    label: 'CRM',
+    tabLabel: 'CRM',
+    icon: Handshake,
+    groups: ['Relationships'],
+    sections: [
+      {
+        label: 'Pipeline & contacts',
+        paths: [
+          '/crm/leads', '/crm/deals', '/crm/companies', '/crm/contacts',
+          '/crm/pipeline', '/crm/activities', '/crm/inbox', '/crm/calls',
+          '/crm/work-queue', '/crm/duplicates',
+        ],
+      },
+      {
+        label: 'Journeys & messaging',
+        paths: [
+          '/crm/journeys', '/crm/whatsapp-flows', '/crm/journey-enrollments',
+          '/crm/email-events', '/crm/consent', '/crm/social/accounts',
+          '/crm/social/posts', '/crm/call-assessments',
+        ],
+      },
+      {
+        label: 'Reports & revenue',
+        paths: [
+          '/crm/pipeline-report', '/crm/reports', '/crm/attribution',
+          '/crm/forecast', '/crm/pipeline-config', '/crm/qualification',
+          '/crm/lifecycle', '/crm/routing', '/crm/territories', '/crm/quotas',
+          '/crm/commission-rules', '/crm/commissions', '/crm/operations',
+        ],
+      },
+    ],
+  },
+  {
+    key: 'sell',
+    label: 'Sell',
+    tabLabel: 'Sell',
+    icon: ShoppingBag,
+    groups: ['Sell'],
+    sections: [],
+  },
+  {
+    key: 'inventory',
+    label: 'Inventory & stock',
+    tabLabel: 'Inventory',
+    icon: Package,
+    groups: ['Inventory'],
+    sections: [],
+  },
+  {
+    key: 'buy',
+    label: 'Procurement',
+    tabLabel: 'Buy',
+    icon: ShoppingCart,
+    groups: ['Buy'],
+    sections: [],
+  },
+  {
+    key: 'finance',
+    label: 'Finance',
+    tabLabel: 'Finance',
+    icon: Landmark,
+    groups: ['Money'],
+    sections: [
+      {
+        label: 'Daily finance',
+        paths: [
+          '/finance', '/finance/invoices', '/finance/payments',
+          '/finance/vendor-payments', '/finance/approvals',
+          '/finance/bank-reconciliation', '/finance/ocr-inbox',
+        ],
+      },
+      {
+        label: 'Accounting & tax',
+        paths: [
+          '/finance/accounts', '/finance/account-groups', '/finance/journal-entries',
+          '/finance/periods', '/finance/gst', '/finance/bank-accounts',
+        ],
+      },
+      {
+        label: 'Reports & control',
+        paths: [
+          '/finance/reports', '/finance/reports/extended', '/finance/assets',
+          '/finance/budgets', '/finance/dimensions', '/finance/consolidation',
+          '/finance/bank-feeds', '/finance/external-integrations',
+          '/finance/statutory', '/finance/control-plane',
+        ],
+      },
+    ],
+  },
+  {
+    key: 'people',
+    label: 'People & HR',
+    tabLabel: 'People',
+    icon: UserRound,
+    groups: ['People'],
+    sections: [],
+  },
+  {
+    key: 'projects',
+    label: 'Projects',
+    tabLabel: 'Projects',
+    icon: FolderKanban,
+    groups: [
+      'Project delivery', 'Project planning', 'Project finance',
+      'Project resources', 'Project governance', 'Project configuration',
+      'Project collaboration', 'Project intelligence',
+    ],
+    sections: [],
+  },
+  { key: 'ai_calling', label: 'AI Calling', tabLabel: 'AI Calling', icon: Bot, groups: ['AI Calling'], sections: [] },
+  { key: 'support', label: 'Support', tabLabel: 'Support', icon: LifeBuoy, groups: ['Operations'], sections: [] },
+  { key: 'growth', label: 'Growth & marketing', tabLabel: 'Growth', icon: Megaphone, groups: ['Growth'], sections: [] },
+  { key: 'workspace', label: 'Workspace & settings', tabLabel: 'Workspace', icon: Settings, groups: ['Workspace'], sections: [] },
+]
+
+export const PRIMARY_DOMAIN_KEYS = ['overview', 'crm', 'sell', 'inventory', 'buy', 'finance', 'people', 'projects']
+
+export const NAV_DOMAINS = DOMAIN_DEFINITIONS.map((domain) => ({
+  ...domain,
+  tabLabel: domain.tabLabel ?? domain.label,
+}))
+
+const MENU_TO_DOMAIN = {
+  dashboard: 'overview',
+  assistant: 'overview',
+  crm: 'crm',
+  sales: 'sell',
+  pos: 'sell',
+  inventory: 'inventory',
+  warehouse: 'inventory',
+  procurement: 'buy',
+  finance: 'finance',
+  hr: 'people',
+  projects: 'projects',
+  ai_calling: 'ai_calling',
+  support: 'support',
+  marketing: 'growth',
+  settings: 'workspace',
+}
+
+export function domainForPath(path = '') {
+  const descriptor = describePath(path)
+  const key = MENU_TO_DOMAIN[descriptor?.menu ?? menuForPath(path)]
+  return key ?? 'overview'
+}
+
+export function domainByKey(key) {
+  return NAV_DOMAINS.find((domain) => domain.key === key) ?? NAV_DOMAINS[0]
+}
+
+export function buildDomainSections(domain, auth) {
+  const groups = NAV_GROUPS.filter((group) => domain.groups.includes(group.label))
+  const allItems = groups.flatMap((group) => group.items)
+  const sections = []
+  const used = new Set()
+
+  const push = (label, items) => {
+    const visible = items.filter((item) => canNavigate(item, auth))
+    if (visible.length) sections.push({ key: `${domain.key}:${label}`, label, items: visible })
+  }
+
+  for (const section of domain.sections ?? []) {
+    const paths = new Set(section.paths)
+    const items = allItems.filter((item) => paths.has(item.to) && !used.has(item.to))
+    items.forEach((item) => used.add(item.to))
+    push(section.label, items)
+  }
+
+  for (const group of groups) {
+    const remaining = group.items.filter((item) => !used.has(item.to))
+    remaining.forEach((item) => used.add(item.to))
+    push((domain.sections?.length || groups.length > 1) ? group.label : '', remaining)
+  }
+  return sections
+}
+
+export function filterNavDomains(auth) {
+  return NAV_DOMAINS.map((domain) => {
+    const sections = buildDomainSections(domain, auth)
+    return {
+      ...domain,
+      sections,
+      count: sections.reduce((total, section) => total + section.items.length, 0),
+    }
+  }).filter((domain) => domain.count > 0)
+}
+
+export function allNavItems() {
+  return NAV_GROUPS.flatMap((group) => group.items.map((item) => ({ ...item, group: group.label })))
+}
