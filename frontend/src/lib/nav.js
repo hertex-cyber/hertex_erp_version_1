@@ -445,6 +445,7 @@ const DOMAIN_DEFINITIONS = [
     tabLabel: 'Home',
     icon: LayoutDashboard,
     groups: ['Overview'],
+    landing: '/',
     sections: [],
   },
   {
@@ -453,6 +454,7 @@ const DOMAIN_DEFINITIONS = [
     tabLabel: 'CRM',
     icon: Handshake,
     groups: ['Relationships'],
+    landing: '/crm/leads',
     sections: [
       {
         label: 'Pipeline & contacts',
@@ -487,6 +489,7 @@ const DOMAIN_DEFINITIONS = [
     tabLabel: 'Sell',
     icon: ShoppingBag,
     groups: ['Sell'],
+    landing: '/sales/orders',
     sections: [],
   },
   {
@@ -495,6 +498,7 @@ const DOMAIN_DEFINITIONS = [
     tabLabel: 'Inventory',
     icon: Package,
     groups: ['Inventory'],
+    landing: '/inventory/products',
     sections: [],
   },
   {
@@ -503,6 +507,7 @@ const DOMAIN_DEFINITIONS = [
     tabLabel: 'Buy',
     icon: ShoppingCart,
     groups: ['Buy'],
+    landing: '/procurement/vendors',
     sections: [],
   },
   {
@@ -511,6 +516,7 @@ const DOMAIN_DEFINITIONS = [
     tabLabel: 'Finance',
     icon: Landmark,
     groups: ['Money'],
+    landing: '/finance',
     sections: [
       {
         label: 'Daily finance',
@@ -544,6 +550,7 @@ const DOMAIN_DEFINITIONS = [
     tabLabel: 'People',
     icon: UserRound,
     groups: ['People'],
+    landing: '/hr/employees',
     sections: [],
   },
   {
@@ -556,12 +563,13 @@ const DOMAIN_DEFINITIONS = [
       'Project resources', 'Project governance', 'Project configuration',
       'Project collaboration', 'Project intelligence',
     ],
+    landing: '/projects/projects',
     sections: [],
   },
-  { key: 'ai_calling', label: 'AI Calling', tabLabel: 'AI Calling', icon: Bot, groups: ['AI Calling'], sections: [] },
-  { key: 'support', label: 'Support', tabLabel: 'Support', icon: LifeBuoy, groups: ['Operations'], sections: [] },
-  { key: 'growth', label: 'Growth & marketing', tabLabel: 'Growth', icon: Megaphone, groups: ['Growth'], sections: [] },
-  { key: 'workspace', label: 'Workspace & settings', tabLabel: 'Workspace', icon: Settings, groups: ['Workspace'], sections: [] },
+  { key: 'ai_calling', label: 'AI Calling', tabLabel: 'AI Calling', icon: Bot, groups: ['AI Calling'], landing: '/ai-calling', sections: [] },
+  { key: 'support', label: 'Support', tabLabel: 'Support', icon: LifeBuoy, groups: ['Operations'], landing: '/support', sections: [] },
+  { key: 'growth', label: 'Growth & marketing', tabLabel: 'Growth', icon: Megaphone, groups: ['Growth'], landing: '/marketing/campaigns', sections: [] },
+  { key: 'workspace', label: 'Workspace & settings', tabLabel: 'Workspace', icon: Settings, groups: ['Workspace'], landing: '/settings', sections: [] },
 ]
 
 export const PRIMARY_DOMAIN_KEYS = ['overview', 'crm', 'sell', 'inventory', 'buy', 'finance', 'people', 'projects']
@@ -634,6 +642,12 @@ export function filterNavDomains(auth) {
       count: sections.reduce((total, section) => total + section.items.length, 0),
     }
   }).filter((domain) => domain.count > 0)
+}
+
+export function domainLandingPath(domain, auth) {
+  const paths = buildDomainSections(domain, auth).flatMap((section) => section.items.map((item) => item.to))
+  if (domain.landing && paths.includes(domain.landing)) return domain.landing
+  return paths[0] ?? null
 }
 
 export function allNavItems() {

@@ -7,6 +7,7 @@ import {
   PRIMARY_DOMAIN_KEYS,
   buildDomainSections,
   domainForPath,
+  domainLandingPath,
   filterNavDomains,
 } from '../src/lib/nav.js'
 import {
@@ -62,6 +63,17 @@ test('domain tabs follow the active route', () => {
   assert.equal(domainForPath('/projects/tasks'), 'projects')
   assert.equal(domainForPath('/ai-calling/agents'), 'ai_calling')
   assert.equal(domainForPath('/settings/security'), 'workspace')
+})
+
+test('every domain tab has an accessible landing page in its own domain', () => {
+  for (const domain of filterNavDomains(fullAuth)) {
+    const landing = domainLandingPath(domain, fullAuth)
+    assert.ok(landing, `missing landing for ${domain.key}`)
+    assert.equal(domainForPath(landing), domain.key, `landing ${landing} belongs to the wrong domain`)
+  }
+  const sales = filterNavDomains(salesAuth).find((domain) => domain.key === 'crm')
+  const landing = domainLandingPath(sales, salesAuth)
+  assert.ok(sales.sections.some((section) => section.items.some((item) => item.to === landing)))
 })
 
 test('restricted roles only see domains and sections they can access', () => {

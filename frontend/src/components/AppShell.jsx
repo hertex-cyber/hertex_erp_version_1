@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import {
   Bell,
@@ -26,6 +27,7 @@ import {
   canNavigate,
   domainByKey,
   domainForPath,
+  domainLandingPath,
   filterNavDomains,
   filterNavGroups,
   navLabel,
@@ -380,28 +382,53 @@ function MiniProfile({ collapsed }) {
   )
 }
 
-function DomainTabs({ domains, activeKey, onSelect, quickOpen, onToggleQuick }) {
+function DomainTabs({ domains, activeKey, onSelect }) {
+  const auth = useAuth()
+  const navigate = useNavigate()
   const [moreOpen, setMoreOpen] = useState(false)
+  const [menuPos, setMenuPos] = useState(null)
   const moreRef = useRef(null)
+  const panelRef = useRef(null)
   const primary = PRIMARY_DOMAIN_KEYS.map((key) => domains.find((domain) => domain.key === key)).filter(Boolean)
   const overflow = domains.filter((domain) => !PRIMARY_DOMAIN_KEYS.includes(domain.key))
+
+  const positionMenu = useCallback(() => {
+    const rect = moreRef.current?.getBoundingClientRect()
+    if (!rect) return
+    setMenuPos({
+      top: rect.bottom + 8,
+      left: Math.max(12, Math.min(rect.left, window.innerWidth - 240)),
+    })
+  }, [])
+
+  useLayoutEffect(() => {
+    if (moreOpen) positionMenu()
+  }, [moreOpen, positionMenu])
 
   useEffect(() => {
     if (!moreOpen) return undefined
     const onDown = (event) => {
-      if (!moreRef.current?.contains(event.target)) setMoreOpen(false)
+      if (!moreRef.current?.contains(event.target) && !panelRef.current?.contains(event.target)) {
+        setMoreOpen(false)
+      }
     }
     const onKey = (event) => { if (event.key === 'Escape') setMoreOpen(false) }
     document.addEventListener('mousedown', onDown)
     document.addEventListener('keydown', onKey)
+    window.addEventListener('resize', positionMenu)
+    window.addEventListener('scroll', positionMenu, true)
     return () => {
       document.removeEventListener('mousedown', onDown)
       document.removeEventListener('keydown', onKey)
+      window.removeEventListener('resize', positionMenu)
+      window.removeEventListener('scroll', positionMenu, true)
     }
-  }, [moreOpen])
+  }, [moreOpen, positionMenu])
 
-  const select = (key) => {
-    onSelect(key)
+  const select = (domain) => {
+    const target = domainLandingPath(domain, auth)
+    if (target) navigate(target)
+    onSelect(domain.key)
     setMoreOpen(false)
   }
 
@@ -415,7 +442,7 @@ function DomainTabs({ domains, activeKey, onSelect, quickOpen, onToggleQuick }) 
             <button
               key={domain.key}
               type="button"
-              onClick={() => select(domain.key)}
+              onClick={() => select(domain)}
               aria-current={active ? 'page' : undefined}
               className={cn(
                 'inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-xs font-semibold transition',
@@ -430,7 +457,7 @@ function DomainTabs({ domains, activeKey, onSelect, quickOpen, onToggleQuick }) 
           )
         })}
         {overflow.length > 0 && (
-          <div ref={moreRef} className="relative shrink-0">
+          <div ref={moreRef} className="shrink-0">
             <button
               type="button"
               onClick={() => setMoreOpen((value) => !value)}
@@ -446,48 +473,38 @@ function DomainTabs({ domains, activeKey, onSelect, quickOpen, onToggleQuick }) 
               <span>More</span>
               <ChevronDown size={11} />
             </button>
-            {moreOpen && (
-              <div className="absolute left-0 top-full z-40 mt-2 w-56 rounded-xl border border-line bg-surface p-1.5 shadow-[var(--shadow-float)] animate-in">
-                <p className="px-2.5 py-1.5 text-[9px] font-bold uppercase tracking-[0.2em] text-muted">More domains</p>
-                {overflow.map((domain) => {
-                  const Icon = domain.icon
-                  return (
-                    <button
-                      key={domain.key}
-                      type="button"
-                      onClick={() => select(domain.key)}
-                      className={cn(
-                        'flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs font-semibold transition',
-                        domain.key === activeKey ? 'bg-primary/10 text-ink' : 'text-ink-soft hover:bg-surface-2 hover:text-ink',
-                      )}
-                    >
-                      <Icon size={15} className="text-muted" />
-                      <span className="flex-1 truncate">{domain.label}</span>
-                      <span className="text-[10px] font-medium text-muted">{domain.count}</span>
-                    </button>
-                  )
-                })}
-              </div>
-            )}
           </div>
         )}
       </nav>
 
-      <button
-        type="button"
-        onClick={onToggleQuick}
-        aria-expanded={quickOpen}
-        title="Quick menu (Alt + Q)"
-        className={cn(
-          'inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-semibold transition',
-          quickOpen
-            ? 'border-primary/40 bg-primary/12 text-ink'
-            : 'border-line bg-surface text-ink-soft hover:border-primary/30 hover:text-ink',
-        )}
-      >
-        <Zap size={13} className="text-gold" />
-        <span className="hidden sm:inline">Quick menu</span>
-      </button>
+      {moreOpen && menuPos && createPortal(
+        <div
+          ref={panelRef}
+          style={{ top: menuPos.top, left: menuPos.left }}
+          className="fixed z-50 w-56 rounded-xl border border-line bg-surface p-1.5 shadow-[var(--shadow-float)] animate-in"
+        >
+          <p className="px-2.5 py-1.5 text-[9px] font-bold uppercase tracking-[0.2em] text-muted">More domains</p>
+          {overflow.map((domain) => {
+            const Icon = domain.icon
+            return (
+              <button
+                key={domain.key}
+                type="button"
+                onClick={() => select(domain)}
+                className={cn(
+                  'flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs font-semibold transition',
+                  domain.key === activeKey ? 'bg-primary/10 text-ink' : 'text-ink-soft hover:bg-surface-2 hover:text-ink',
+                )}
+              >
+                <Icon size={15} className="text-muted" />
+                <span className="flex-1 truncate">{domain.label}</span>
+                <span className="text-[10px] font-medium text-muted">{domain.count}</span>
+              </button>
+            )
+          })}
+        </div>,
+        document.body,
+      )}
     </div>
   )
 }
@@ -882,6 +899,21 @@ export default function AppShell() {
                   <Command size={9} /> K
                 </span>
               </button>
+              <button
+                type="button"
+                onClick={() => setQuickOpen((value) => !value)}
+                aria-expanded={quickOpen}
+                title="Quick menu: pinned and recent pages (Alt + Q)"
+                className={cn(
+                  'inline-flex h-10 shrink-0 items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold transition',
+                  quickOpen
+                    ? 'border-gold/50 bg-gold/10 text-ink'
+                    : 'border-line bg-surface text-ink-soft hover:border-gold/40 hover:text-ink',
+                )}
+              >
+                <Zap size={15} className="text-gold" />
+                <span className="hidden sm:inline">Quick menu</span>
+              </button>
               <Link to="/assistant" className="btn-secondary h-10 px-3" title="Ask the assistant">
                 <Sparkles size={16} className="text-gold" />
                 <span className="hidden text-xs sm:inline">Ask AI</span>
@@ -901,13 +933,7 @@ export default function AppShell() {
           </div>
 
           <div className="px-4 sm:px-6 lg:px-8">
-            <DomainTabs
-              domains={domains}
-              activeKey={activeDomain}
-              onSelect={setActiveDomain}
-              quickOpen={quickOpen}
-              onToggleQuick={() => setQuickOpen((value) => !value)}
-            />
+            <DomainTabs domains={domains} activeKey={activeDomain} onSelect={setActiveDomain} />
           </div>
 
           <QuickMenu open={quickOpen} onClose={() => setQuickOpen(false)} onOpenPalette={() => setPaletteOpen(true)} />
