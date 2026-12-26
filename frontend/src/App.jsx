@@ -132,6 +132,8 @@ const AttendanceAdminPage = lazy(() => import('./pages/resources/hr-workspace').
 const LeaveAdminPage = lazy(() => import('./pages/resources/hr-workspace').then((module) => ({ default: module.LeaveAdminPage })))
 const HrReportsPage = lazy(() => import('./pages/resources/hr-workspace').then((module) => ({ default: module.HrReportsPage })))
 const StatutoryRegistersPage = lazy(() => import('./pages/resources/hr-workspace').then((module) => ({ default: module.StatutoryRegistersPage })))
+const PositionsPage = lazy(() => import('./pages/resources/hr-workspace').then((module) => ({ default: module.PositionsPage })))
+const TaxDeclarationsPage = lazy(() => import('./pages/resources/hr-workspace').then((module) => ({ default: module.TaxDeclarationsPage })))
 const EssPage = lazy(() => import('./pages/resources/hr-talent').then((module) => ({ default: module.EssPage })))
 const MssPage = lazy(() => import('./pages/resources/hr-talent').then((module) => ({ default: module.MssPage })))
 const RecruitmentOperationsPage = lazy(() => import('./pages/resources/hr-talent').then((module) => ({ default: module.RecruitmentOperationsPage })))
@@ -390,6 +392,8 @@ export default function App() {
           <Route path="/hr/employees" element={<Page><EmployeesPage /></Page>} />
           <Route path="/hr/employees/:id" element={<Page><EmployeeProfilePage /></Page>} />
           <Route path="/hr/departments" element={<Page><DepartmentsPage /></Page>} />
+          <Route path="/hr/positions" element={<Page><PositionsPage /></Page>} />
+          <Route path="/hr/tax-declarations" element={<Page><TaxDeclarationsPage /></Page>} />
           <Route path="/hr/attendance" element={<Page><AttendancePage /></Page>} />
           <Route path="/hr/shifts" element={<Page><AttendanceAdminPage /></Page>} />
           <Route path="/hr/leave" element={<Page><LeavePage /></Page>} />

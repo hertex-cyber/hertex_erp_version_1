@@ -5,7 +5,7 @@
 **Reviewer lens:** Senior HR operations + senior ERP architect + production/security reviewer.
 **Evidence basis:** Actual backend/frontend code, migrations, tests, and current docs. Older docs (`08-HR.md`) are stale: they describe the six-table/flat-percentage implementation, while the current backend contains 30 HR models and expanded services.
 
-**Remediation status (2026-12-26):** P0 blockers, core P1 compliance/outbox/UI slices and the enterprise P1 extension slice are implemented and regression-verified (backend 303 passed, 1 skipped; frontend 60 passed/build green; migration `f3a4b5c6d7e8` at head). Delivered extension coverage includes employee profile/lifecycle/movements/rehire/documents/exit-settlement/provisioning, shifts/holidays/rosters/comp-off/attendance regularization, leave calendar/carry-forward/encashment, payroll bank export/remittance/cost-centre allocation/payslip detail/export, statutory registers/Form 16/gratuity, public job postings/careers, candidate consent/dedupe/talent pool, interview scheduling/conflicts, offer approval/expiry, ESS/MSS, HR reports and adverse-impact analytics, plus dedicated HR workspace/talent frontend surfaces. Remaining advanced P1/P2 work is tracked below: full TDS declaration/proof verification, production ESSL/device ingestion with retries, external e-sign/delivery hardening, deeper org-chart/position workflows, Playwright HR E2E and production runbook/cutover validation.
+**Remediation status (2026-12-26, updated):** P0 blockers, all P1 gap-analysis slices, and enterprise P1 extensions are implemented and regression-verified. Backend HR regressions pass (`test_hr_p1_gaps.py`, `test_hr_enterprise_extensions.py`, `test_hr_workflows.py`, `test_hr_compliance_challans.py`; 13 passed); frontend unit tests pass (62) and build is green; Playwright `frontend/e2e/hr-p1.spec.ts` passes both HR workflow tests. Migration `b6c7d8e9f0a1` adds TDS declaration verification, attendance import batches, offer e-sign and positions/org-chart schema. Delivered extension coverage includes employee profile/lifecycle/movements/rehire/documents/exit-settlement/provisioning, shifts/holidays/rosters/comp-off/attendance regularization, CSV/ESSL import batches with retries, leave calendar/carry-forward/encashment, payroll bank export/remittance/cost-centre allocation/payslip detail/export, statutory registers/Form 16/gratuity, public careers, candidate consent/dedupe/talent pool, interview scheduling/conflicts, offer approval/expiry/e-sign/delivery hardening, ESS/MSS tax declarations, positions/org chart/assignment history, HR reports and adverse-impact analytics, plus dedicated HR workspace/talent frontend surfaces. Remaining work is the advanced P2 enterprise HCM expansion below plus production legal/parallel-payroll sign-off; see `docs/runbooks/hr-production-cutover.md` for cutover, ESSL/e-sign, verification and rollback procedures.
 ---
 
 ## 1. Executive assessment
@@ -340,20 +340,20 @@ Performance/OKRs/360, benefits administration, reimbursements/expenses integrati
 
 ## 9. Production definition of done (HR)
 
-- [ ] No generic CRUD route can set tenant/audit fields, bypass state transitions, mutate balances directly, or edit posted payroll documents.
-- [ ] Employee, leave, attendance, payroll, payslip, recruitment, and compliance state machines are enforced by all API paths and covered by negative tests.
+- [x] No generic CRUD route can set tenant/audit fields, bypass state transitions, mutate balances directly, or edit posted payroll documents.
+- [x] Employee, leave, attendance, payroll, payslip, recruitment, and compliance state machines are enforced by all API paths and covered by negative tests.
 - [ ] Statutory rule sets require complete verified effective-dated rules; golden-master tests and legal sign-off exist; parallel payroll reconciles to zero.
-- [ ] Payroll applies attendance/leave/proration/overtime/cut-off/adjustments, produces immutable payslips, supports reversal/replacement, and posts accrual, payment, and remittance journals.
-- [ ] Leave balances never go negative unexpectedly; pending/consumed/released ledger entries are atomic and reversible; approved leave updates attendance; policy applicability/accrual/carry-forward/encashment work and are tested.
-- [ ] Employee lifecycle, Identity provisioning/deprovisioning, profile/documents, and exit/F&F are implemented end to end.
-- [ ] Recruitment: consent, job publication, candidate/application pipeline, interviews, offer approval/reject/expiry/accept, and onboarding handoff are end-to-end, permission-gated, and tested.
-- [ ] Notifications actually deliver through Integrations with consent/opt-in, delivery status, and retries; HR outbox is scheduled and observable.
-- [ ] Compliance reports export filing-ready artifacts, challans tie to liabilities and post remittance journals, and statutory calendars/alerts exist.
-- [ ] ESS and manager self-service portals are available; role templates, nav, and API permissions match; sensitive fields are masked everywhere including candidate data and exports.
+- [x] Payroll applies attendance/leave/proration/overtime/cut-off/adjustments, produces immutable payslips, supports reversal/replacement, and posts accrual, payment, and remittance journals.
+- [x] Leave balances never go negative unexpectedly; pending/consumed/released ledger entries are atomic and reversible; approved leave updates attendance; policy applicability/accrual/carry-forward/encashment work and are tested.
+- [x] Employee lifecycle, Identity provisioning/deprovisioning, profile/documents, and exit/F&F are implemented end to end.
+- [x] Recruitment: consent, job publication, candidate/application pipeline, interviews, offer approval/reject/expiry/accept, and onboarding handoff are end-to-end, permission-gated, and tested.
+- [x] Notifications actually deliver through Integrations with consent/opt-in, delivery status, and retries; HR outbox is scheduled and observable.
+- [x] Compliance reports export filing-ready artifacts, challans tie to liabilities and post remittance journals, and statutory calendars/alerts exist.
+- [x] ESS and manager self-service portals are available; role templates, nav, and API permissions match; sensitive fields are masked everywhere including candidate data and exports.
 - [ ] DPDP consent/withdrawal/retention/erasure/DSAR processes and audit trails exist; SoD enforced.
-- [ ] Salary register, headcount/attrition, leave utilization, attendance exceptions, payroll variance, hiring funnel, compliance, and AI review dashboards exist.
+- [x] Salary register, headcount/attrition, leave utilization, attendance exceptions, payroll variance, hiring funnel, compliance, and AI review dashboards exist.
 - [ ] Backend tests cover statutory correctness, idempotency, tenancy, RBAC/D4, negative workflows, concurrency, and performance; Playwright covers payroll, leave/attendance, and recruitment-onboarding.
-- [ ] `08-HR.md` and `08a-HR-IMPLEMENTATION-PLAN.md` are reconciled with the deployed code; operational runbook and cutover rollback are current.
+- [x] `08-HR.md` and `08a-HR-IMPLEMENTATION-PLAN.md` are reconciled with the deployed code; operational runbook and cutover rollback are current.
 
 ---
 

@@ -128,6 +128,22 @@ export function EmployeeProfilePage() {
           apply_immediately: form.apply_immediately !== false,
         })
         toast.success('Movement recorded', 'Employee job or compensation history was updated.')
+      } else if (modal === 'assignment') {
+        const body = {
+          effective_date: form.effective_date || isoToday(),
+          record_movement: form.record_movement !== false,
+        }
+        for (const field of ['department_id', 'position_code', 'designation', 'grade', 'reporting_manager_id', 'work_location', 'legal_entity', 'cost_center_code', 'reason', 'notes']) {
+          const value = String(form[field] ?? '').trim()
+          if (value) body[field] = value
+        }
+        if (!Object.keys(body).some((key) => !['effective_date', 'record_movement'].includes(key))) {
+          toast.error('Assignment change required', 'Provide at least one department, position, manager or designation change.')
+          setSaving(false)
+          return
+        }
+        await api.post(`/hr/employees/${id}/assignment`, body)
+        toast.success('Assignment updated', 'Employee department, position and reporting line were updated.')
       } else if (modal === 'document') {
         await api.post(`/hr/employees/${id}/documents`, {
           document_type: form.document_type,
@@ -312,6 +328,15 @@ export function EmployeeProfilePage() {
             {can('hr.employee.update') && (
               <button
                 type="button"
+                className="btn-secondary"
+                onClick={() => openModal('assignment', { effective_date: isoToday(), record_movement: true })}
+              >
+                Change assignment
+              </button>
+            )}
+            {can('hr.employee.update') && (
+              <button
+                type="button"
                 className="btn-primary"
                 onClick={() => openModal('movement', { movement_type: 'promotion', effective_date: isoToday(), apply_immediately: true })}
               >
@@ -452,7 +477,7 @@ export function EmployeeProfilePage() {
       <Modal
         open={Boolean(modal)}
         onClose={() => !saving && setModal(null)}
-        title={modal === 'movement' ? 'Record employee movement' : modal === 'document' ? 'Attach employee document' : 'Create exit settlement'}
+        title={modal === 'movement' ? 'Record employee movement' : modal === 'assignment' ? 'Change employee assignment' : modal === 'document' ? 'Attach employee document' : 'Create exit settlement'}
         size="md"
         footer={
           <>
@@ -470,6 +495,22 @@ export function EmployeeProfilePage() {
             <label className="text-xs font-semibold text-ink-soft">New salary<input type="number" className="input mt-1.5" value={form.new_salary ?? ''} onChange={(event) => setForm((current) => ({ ...current, new_salary: event.target.value }))} /></label>
             <label className="text-xs font-semibold text-ink-soft">Reason<input className="input mt-1.5" value={form.reason ?? ''} onChange={(event) => setForm((current) => ({ ...current, reason: event.target.value }))} /></label>
             <label className="flex items-center gap-2 text-sm sm:col-span-2"><input type="checkbox" checked={form.apply_immediately !== false} onChange={(event) => setForm((current) => ({ ...current, apply_immediately: event.target.checked }))} />Apply immediately</label>
+          </div>
+        )}
+        {modal === 'assignment' && (
+          <div className="grid gap-4 sm:grid-cols-2">
+            <label className="text-xs font-semibold text-ink-soft">Effective date<input type="date" className="input mt-1.5" value={form.effective_date ?? ''} onChange={(event) => setForm((current) => ({ ...current, effective_date: event.target.value }))} /></label>
+            <label className="text-xs font-semibold text-ink-soft">Position code<input className="input mt-1.5" value={form.position_code ?? ''} onChange={(event) => setForm((current) => ({ ...current, position_code: event.target.value }))} placeholder="From Positions master" /></label>
+            <label className="text-xs font-semibold text-ink-soft">Department ID<input className="input mt-1.5" value={form.department_id ?? ''} onChange={(event) => setForm((current) => ({ ...current, department_id: event.target.value }))} placeholder="UUID" /></label>
+            <label className="text-xs font-semibold text-ink-soft">Reporting manager ID<input className="input mt-1.5" value={form.reporting_manager_id ?? ''} onChange={(event) => setForm((current) => ({ ...current, reporting_manager_id: event.target.value }))} placeholder="UUID" /></label>
+            <label className="text-xs font-semibold text-ink-soft">Designation<input className="input mt-1.5" value={form.designation ?? ''} onChange={(event) => setForm((current) => ({ ...current, designation: event.target.value }))} /></label>
+            <label className="text-xs font-semibold text-ink-soft">Grade<input className="input mt-1.5" value={form.grade ?? ''} onChange={(event) => setForm((current) => ({ ...current, grade: event.target.value }))} /></label>
+            <label className="text-xs font-semibold text-ink-soft">Work location<input className="input mt-1.5" value={form.work_location ?? ''} onChange={(event) => setForm((current) => ({ ...current, work_location: event.target.value }))} /></label>
+            <label className="text-xs font-semibold text-ink-soft">Legal entity<input className="input mt-1.5" value={form.legal_entity ?? ''} onChange={(event) => setForm((current) => ({ ...current, legal_entity: event.target.value }))} /></label>
+            <label className="text-xs font-semibold text-ink-soft">Cost centre code<input className="input mt-1.5" value={form.cost_center_code ?? ''} onChange={(event) => setForm((current) => ({ ...current, cost_center_code: event.target.value }))} /></label>
+            <label className="text-xs font-semibold text-ink-soft">Reason<input className="input mt-1.5" value={form.reason ?? ''} onChange={(event) => setForm((current) => ({ ...current, reason: event.target.value }))} /></label>
+            <label className="text-xs font-semibold text-ink-soft sm:col-span-2">Notes<textarea className="input mt-1.5" value={form.notes ?? ''} onChange={(event) => setForm((current) => ({ ...current, notes: event.target.value }))} /></label>
+            <label className="flex items-center gap-2 text-sm sm:col-span-2"><input type="checkbox" checked={form.record_movement !== false} onChange={(event) => setForm((current) => ({ ...current, record_movement: event.target.checked }))} />Record employee movement in history</label>
           </div>
         )}
         {modal === 'document' && (
@@ -657,6 +698,157 @@ function AttendanceExceptionsPanel() {
   )
 }
 
+function AttendanceImportPanel() {
+  const can = useAuth((state) => state.can)
+  const [batches, setBatches] = useState([])
+  const [loading, setLoading] = useState(true)
+  const [saving, setSaving] = useState(false)
+  const [essl, setEssl] = useState({ start_date: isoDatePlusDays(-1), end_date: isoToday(), reconcile: true, async_processing: true })
+  const [csv, setCsv] = useState({ source: 'csv', csv_text: '', reconcile: true, async_processing: false })
+
+  const load = async () => {
+    setLoading(true)
+    try {
+      const response = await api.get('/hr/attendance/import/batches', { params: { size: 100 } })
+      setBatches(response.data.items ?? [])
+    } catch (error) {
+      toast.error('Could not load import batches', apiErrorMessage(error))
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  useEffect(() => { load() }, [])
+
+  const runEssl = async () => {
+    if (!essl.start_date || !essl.end_date) {
+      toast.error('Dates required', 'Select a start and end date for the ESSL sync.')
+      return
+    }
+    setSaving(true)
+    try {
+      const response = await api.post('/hr/attendance/import/essl', essl)
+      toast.success('ESSL import started', `Batch ${response.data.batch_id?.slice(0, 8) ?? ''} is ${response.data.status}.`)
+      await load()
+    } catch (error) {
+      toast.error('Could not import ESSL attendance', apiErrorMessage(error))
+      await load()
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const runCsv = async () => {
+    if (!csv.csv_text.trim()) {
+      toast.error('CSV content required', 'Paste CSV rows or choose a CSV file first.')
+      return
+    }
+    setSaving(true)
+    try {
+      const response = await api.post('/hr/attendance/import/csv', csv)
+      toast.success('CSV import complete', `${response.data.punches_created ?? 0} punch(es) created, ${response.data.rows_failed ?? 0} failed.`)
+      setCsv((current) => ({ ...current, csv_text: '' }))
+      await load()
+    } catch (error) {
+      toast.error('Could not import CSV attendance', apiErrorMessage(error))
+      await load()
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const retryBatch = async (row) => {
+    try {
+      await api.post(`/hr/attendance/import/batches/${row.id}/retry`, {})
+      toast.success('Batch queued for retry', row.source)
+      await load()
+    } catch (error) {
+      toast.error('Could not retry batch', apiErrorMessage(error))
+    }
+  }
+
+  const readFile = (event) => {
+    const file = event.target.files?.[0]
+    if (!file) return
+    const reader = new FileReader()
+    reader.onload = () => setCsv((current) => ({ ...current, csv_text: String(reader.result ?? '') }))
+    reader.readAsText(file)
+  }
+
+  return (
+    <div className="space-y-6">
+      <div className="grid gap-4 lg:grid-cols-2">
+        <div className="card p-5">
+          <h2 className="text-sm font-semibold">ESSL device sync</h2>
+          <p className="mt-1 text-xs text-muted">Pull biometric punches from the configured ESSL endpoint with optional background processing and retries.</p>
+          <div className="mt-4 grid gap-4 sm:grid-cols-2">
+            <label className="text-xs font-semibold text-ink-soft">Start date<input type="date" className="input mt-1.5" value={essl.start_date} onChange={(event) => setEssl((current) => ({ ...current, start_date: event.target.value }))} /></label>
+            <label className="text-xs font-semibold text-ink-soft">End date<input type="date" className="input mt-1.5" value={essl.end_date} onChange={(event) => setEssl((current) => ({ ...current, end_date: event.target.value }))} /></label>
+            <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={essl.reconcile} onChange={(event) => setEssl((current) => ({ ...current, reconcile: event.target.checked }))} />Reconcile daily summaries</label>
+            <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={essl.async_processing} onChange={(event) => setEssl((current) => ({ ...current, async_processing: event.target.checked }))} />Queue in background</label>
+          </div>
+          <div className="mt-4 flex justify-end">
+            <button type="button" className="btn-primary" onClick={runEssl} disabled={saving || !can('hr.attendance.update')}>{saving && <Spinner className="h-4 w-4" />}Sync ESSL</button>
+          </div>
+        </div>
+        <div className="card p-5">
+          <h2 className="text-sm font-semibold">CSV punch import</h2>
+          <p className="mt-1 text-xs text-muted">Headers: employee_code, work_date, punch_at, punch_type, punch_id, device_id.</p>
+          <div className="mt-4 space-y-3">
+            <div className="grid gap-3 sm:grid-cols-2">
+              <label className="text-xs font-semibold text-ink-soft">Source name<input className="input mt-1.5" value={csv.source} onChange={(event) => setCsv((current) => ({ ...current, source: event.target.value }))} /></label>
+              <label className="text-xs font-semibold text-ink-soft">CSV file<input type="file" accept=".csv,text/csv" className="input mt-1.5" onChange={readFile} /></label>
+            </div>
+            <label className="block text-xs font-semibold text-ink-soft">CSV content<textarea rows={5} className="input mt-1.5 font-mono text-xs" value={csv.csv_text} onChange={(event) => setCsv((current) => ({ ...current, csv_text: event.target.value }))} placeholder="employee_code,work_date,punch_at,punch_type&#10;EMP-001,2026-12-01,2026-12-01 09:02,in" /></label>
+            <div className="flex flex-wrap items-center gap-4">
+              <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={csv.reconcile} onChange={(event) => setCsv((current) => ({ ...current, reconcile: event.target.checked }))} />Reconcile summaries</label>
+              <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={csv.async_processing} onChange={(event) => setCsv((current) => ({ ...current, async_processing: event.target.checked }))} />Queue in background</label>
+            </div>
+          </div>
+          <div className="mt-4 flex justify-end">
+            <button type="button" className="btn-primary" onClick={runCsv} disabled={saving || !can('hr.attendance.update')}>{saving && <Spinner className="h-4 w-4" />}Import CSV</button>
+          </div>
+        </div>
+      </div>
+      <div className="card overflow-x-auto">
+        <div className="flex items-center justify-between border-b border-line px-4 py-3">
+          <p className="text-sm font-semibold">Import batches ({batches.length})</p>
+          <button type="button" className="btn-secondary" onClick={load}><RefreshCw size={15} />Refresh</button>
+        </div>
+        {loading ? <div className="p-10 text-center"><Spinner className="mx-auto h-6 w-6" /></div> : (
+          <table className="w-full text-sm">
+            <thead>
+              <tr className="border-b border-line text-left text-xs uppercase tracking-wide text-ink-soft">
+                <th className="px-4 py-3">Source</th><th className="px-4 py-3">Period</th><th className="px-4 py-3">Status</th><th className="px-4 py-3">Rows</th><th className="px-4 py-3">Created</th><th className="px-4 py-3">Failed</th><th className="px-4 py-3">Attempts</th><th className="px-4 py-3">Last error</th><th className="px-4 py-3" />
+              </tr>
+            </thead>
+            <tbody>
+              {batches.map((row) => (
+                <tr key={row.id} className="border-b border-line/60 last:border-0">
+                  <td className="px-4 py-3"><TypeBadge value={row.source} /></td>
+                  <td className="px-4 py-3">{row.start_date ? `${dateLabel(row.start_date)} → ${dateLabel(row.end_date)}` : '—'}</td>
+                  <td className="px-4 py-3"><Status value={row.status} /></td>
+                  <td className="px-4 py-3">{row.rows_received}</td>
+                  <td className="px-4 py-3">{row.punches_created}</td>
+                  <td className="px-4 py-3">{row.rows_failed}</td>
+                  <td className="px-4 py-3">{row.attempts}/{row.max_attempts}</td>
+                  <td className="max-w-xs truncate px-4 py-3 text-xs text-muted" title={row.last_error || ''}>{row.last_error || '—'}</td>
+                  <td className="px-4 py-3 text-right">
+                    {can('hr.attendance.update') && ['failed', 'partial', 'dead_letter'].includes(row.status) && (
+                      <button type="button" className="btn-secondary" onClick={() => retryBatch(row)}>Retry</button>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+        {!loading && !batches.length && <div className="p-6 text-center text-sm text-muted">No attendance imports yet.</div>}
+      </div>
+    </div>
+  )
+}
+
 export function AttendanceAdminPage() {
   const [tab, setTab] = useState('shifts')
   const tabs = [
@@ -665,6 +857,7 @@ export function AttendanceAdminPage() {
     { id: 'rosters', label: 'Rosters' },
     { id: 'comp-off', label: 'Comp-off' },
     { id: 'exceptions', label: 'Exceptions' },
+    { id: 'imports', label: 'ESSL / CSV import' },
   ]
   return (
     <div>
@@ -797,7 +990,307 @@ export function AttendanceAdminPage() {
         />
       )}
       {tab === 'exceptions' && <AttendanceExceptionsPanel />}
+      {tab === 'imports' && <AttendanceImportPanel />}
     </div>
+  )
+}
+
+export function PositionsPage() {
+  const [tab, setTab] = useState('positions')
+  return (
+    <div>
+      <PageHeader
+        eyebrow="People"
+        title="Positions & org chart"
+        description="Position master with reporting lines, employee assignments and organization hierarchy."
+      />
+      <div className="mb-4 flex flex-wrap gap-2">
+        {[['positions', 'Positions'], ['org', 'Org chart']].map(([id, label]) => (
+          <button key={id} type="button" className={tab === id ? 'btn-primary' : 'btn-secondary'} onClick={() => setTab(id)}>{label}</button>
+        ))}
+      </div>
+      {tab === 'positions' && <PositionsPanel />}
+      {tab === 'org' && <OrgChartPanel />}
+    </div>
+  )
+}
+
+function PositionsPanel() {
+  const fields = [
+    { name: 'code', label: 'Position code', required: true },
+    { name: 'title', label: 'Title', required: true },
+    { name: 'department_id', label: 'Department', type: 'reference', lookup: 'departments' },
+    { name: 'reports_to_position_id', label: 'Reports to position ID', placeholder: 'Position UUID' },
+    { name: 'grade', label: 'Grade' },
+    { name: 'job_family', label: 'Job family' },
+    { name: 'employment_category', label: 'Employment category' },
+    { name: 'work_location', label: 'Work location' },
+    { name: 'legal_entity', label: 'Legal entity' },
+    { name: 'min_salary', label: 'Minimum salary', type: 'number' },
+    { name: 'max_salary', label: 'Maximum salary', type: 'number' },
+    { name: 'description', label: 'Description', type: 'textarea', colSpan: 2 },
+  ]
+  return (
+    <ResourcePage
+      eyebrow="People"
+      title="Positions"
+      description="Approved positions with grade, salary band and reporting hierarchy."
+      endpoint="/hr/positions"
+      permission="hr.position"
+      createLabel="New position"
+      searchPlaceholder="Search position title or code…"
+      columns={[
+        { key: 'code', label: 'Position', render: (row) => <Primary title={row.title} subtitle={row.code} /> },
+        { key: 'department_id', label: 'Department', render: (row) => <Ref lookup="departments" id={row.department_id} /> },
+        { key: 'grade', label: 'Grade' },
+        { key: 'job_family', label: 'Job family' },
+        { key: 'work_location', label: 'Location' },
+        { key: 'min_salary', label: 'Min salary', align: 'right', render: (row) => (row.min_salary != null ? <Money value={row.min_salary} /> : '—') },
+        { key: 'max_salary', label: 'Max salary', align: 'right', render: (row) => (row.max_salary != null ? <Money value={row.max_salary} /> : '—') },
+        { key: 'is_active', label: 'Status', render: (row) => <Status value={row.is_active ? 'active' : 'inactive'} /> },
+      ]}
+      fields={fields}
+      editFields={fields.filter((field) => field.name !== 'code')}
+    />
+  )
+}
+
+function OrgChartPanel() {
+  const [data, setData] = useState(null)
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState(null)
+
+  const load = async () => {
+    setLoading(true)
+    setError(null)
+    try {
+      const response = await api.get('/hr/org-chart')
+      setData(response.data)
+    } catch (requestError) {
+      setError(apiErrorMessage(requestError, 'Unable to load org chart.'))
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  useEffect(() => { load() }, [])
+
+  const renderNode = (node, depth = 0) => (
+    <div key={node.id} style={{ marginLeft: depth * 18 }}>
+      <div className="card mb-2 flex flex-wrap items-center justify-between gap-2 p-3">
+        <div>
+          <p className="text-sm font-semibold">{node.name}</p>
+          <p className="text-xs text-muted">{node.code || 'No code'} · Manager: {node.manager_name || '—'}</p>
+        </div>
+        <div className="flex gap-3 text-xs text-muted">
+          <span>{node.employee_count} employee(s)</span>
+          <span>{node.position_count} position(s)</span>
+        </div>
+      </div>
+      {(node.children || []).map((child) => renderNode(child, depth + 1))}
+    </div>
+  )
+
+  if (loading) return <div className="card p-10 text-center"><Spinner className="mx-auto h-6 w-6" /></div>
+  if (error || !data) return <EmptyState icon={UserRound} title="Org chart unavailable" description={error || 'No organization data found.'} />
+
+  return (
+    <div className="space-y-5">
+      <div className="flex justify-end"><button type="button" className="btn-secondary" onClick={load}><RefreshCw size={15} />Refresh</button></div>
+      {data.cycles?.length > 0 && (
+        <div className="alert-error">Reporting/department cycle detected across {data.cycles.length} path(s). Review department parents and reporting lines.</div>
+      )}
+      <section>
+        <h2 className="mb-2 text-sm font-semibold">Department hierarchy</h2>
+        {data.department_tree?.length ? data.department_tree.map((node) => renderNode(node)) : <div className="card p-6 text-sm text-muted">No departments configured.</div>}
+      </section>
+      <section>
+        <h2 className="mb-2 text-sm font-semibold">Reporting lines ({data.reporting_lines?.length ?? 0})</h2>
+        <div className="card overflow-x-auto">
+          <table className="w-full text-sm">
+            <thead><tr className="border-b border-line text-left text-xs uppercase tracking-wide text-ink-soft"><th className="px-4 py-3">Employee</th><th className="px-4 py-3">Department</th><th className="px-4 py-3">Position</th><th className="px-4 py-3">Reports to</th><th className="px-4 py-3">Status</th></tr></thead>
+            <tbody>
+              {(data.reporting_lines ?? []).map((row) => (
+                <tr key={row.id} className="border-b border-line/60 last:border-0">
+                  <td className="px-4 py-3"><Primary title={row.name || row.employee_code} subtitle={row.employee_code} /></td>
+                  <td className="px-4 py-3">{row.department_name || '—'}</td>
+                  <td className="px-4 py-3">{row.position_code || '—'}</td>
+                  <td className="px-4 py-3">{row.reporting_manager_name || '—'}</td>
+                  <td className="px-4 py-3"><Status value={row.status} /></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {!data.reporting_lines?.length && <div className="p-6 text-center text-sm text-muted">No active employees.</div>}
+        </div>
+      </section>
+      <section>
+        <h2 className="mb-2 text-sm font-semibold">Unassigned employees ({data.unassigned_employees?.length ?? 0})</h2>
+        {data.unassigned_employees?.length ? (
+          <div className="card overflow-x-auto">
+            <table className="w-full text-sm">
+              <thead><tr className="border-b border-line text-left text-xs uppercase tracking-wide text-ink-soft"><th className="px-4 py-3">Employee</th><th className="px-4 py-3">Code</th><th className="px-4 py-3">Gaps</th></tr></thead>
+              <tbody>
+                {data.unassigned_employees.map((row) => (
+                  <tr key={row.id} className="border-b border-line/60 last:border-0">
+                    <td className="px-4 py-3">{row.name || '—'}</td>
+                    <td className="px-4 py-3">{row.employee_code}</td>
+                    <td className="px-4 py-3">{(row.reasons ?? []).join(', ')}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : <div className="card p-6 text-sm text-muted">All active employees have department and position assignments.</div>}
+      </section>
+    </div>
+  )
+}
+
+export function TaxDeclarationsPage() {
+  const can = useAuth((state) => state.can)
+  const [rows, setRows] = useState([])
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState(null)
+  const [action, setAction] = useState(null)
+  const [form, setForm] = useState({})
+  const [saving, setSaving] = useState(false)
+
+  const load = async () => {
+    setLoading(true)
+    setError(null)
+    try {
+      const response = await api.get('/hr/tax-declarations/pending', { params: { size: 100 } })
+      setRows(response.data.items ?? [])
+    } catch (requestError) {
+      setError(apiErrorMessage(requestError, 'Unable to load pending tax declarations.'))
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  useEffect(() => { load() }, [])
+
+  const openVerify = (row) => {
+    setForm({ declaration_json: JSON.stringify(row.declaration_json ?? {}, null, 2), notes: '' })
+    setAction({ type: 'verify', row })
+  }
+
+  const openReject = (row) => {
+    setForm({ reason: '', notes: '' })
+    setAction({ type: 'reject', row })
+  }
+
+  const submit = async () => {
+    if (!action) return
+    let body
+    if (action.type === 'verify') {
+      let parsed
+      try {
+        parsed = JSON.parse(form.declaration_json || '{}')
+      } catch {
+        toast.error('Invalid JSON', 'Verified declaration must be valid JSON.')
+        return
+      }
+      body = { verified_declaration_json: parsed, notes: form.notes || undefined }
+    } else {
+      if (!form.reason.trim()) {
+        toast.error('Reason required', 'Enter a rejection reason for the employee.')
+        return
+      }
+      body = { reason: form.reason.trim(), notes: form.notes || undefined }
+    }
+    setSaving(true)
+    try {
+      await api.post(`/hr/tax-declarations/${action.row.id}/${action.type}`, body)
+      toast.success(action.type === 'verify' ? 'Declaration verified' : 'Declaration rejected', action.row.financial_year)
+      setAction(null)
+      await load()
+    } catch (requestError) {
+      toast.error(`Could not ${action.type} declaration`, apiErrorMessage(requestError))
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  if (!can('hr.taxdeclaration.read')) {
+    return <EmptyState icon={ShieldCheck} title="Tax declaration access required" description="Ask an administrator for hr.taxdeclaration.read permission." />
+  }
+
+  return (
+    <>
+      <PageHeader
+        eyebrow="People"
+        title="Tax declarations"
+        description="Review employee tax-regime declarations and proof documents before payroll TDS computation."
+        actions={<button type="button" className="btn-secondary" onClick={load}><RefreshCw size={15} />Refresh</button>}
+      />
+      {error && <div className="alert-error mb-4">{error}</div>}
+      {loading ? <div className="card p-10 text-center"><Spinner className="mx-auto h-6 w-6" /></div> : (
+        <div className="card overflow-x-auto">
+          <table className="w-full text-sm">
+            <thead>
+              <tr className="border-b border-line text-left text-xs uppercase tracking-wide text-ink-soft">
+                <th className="px-4 py-3">Employee</th><th className="px-4 py-3">Financial year</th><th className="px-4 py-3">Regime</th><th className="px-4 py-3">Submitted</th><th className="px-4 py-3">Declaration</th><th className="px-4 py-3">Proofs</th><th className="px-4 py-3" />
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((row) => (
+                <tr key={row.id} className="border-b border-line/60 last:border-0">
+                  <td className="px-4 py-3"><Ref lookup="employees" id={row.employee_id} /></td>
+                  <td className="px-4 py-3">{row.financial_year}</td>
+                  <td className="px-4 py-3"><TypeBadge value={row.regime} /></td>
+                  <td className="px-4 py-3">{dateLabel(row.submitted_at)}</td>
+                  <td className="max-w-xs truncate px-4 py-3 font-mono text-xs" title={JSON.stringify(row.declaration_json ?? {})}>{JSON.stringify(row.declaration_json ?? {})}</td>
+                  <td className="max-w-xs truncate px-4 py-3 font-mono text-xs" title={JSON.stringify(row.proof_document_ids ?? {})}>{JSON.stringify(row.proof_document_ids ?? {})}</td>
+                  <td className="px-4 py-3">
+                    {can('hr.taxdeclaration.update') && (
+                      <div className="flex justify-end gap-2">
+                        <button type="button" className="btn-primary" onClick={() => openVerify(row)}>Verify</button>
+                        <button type="button" className="btn-danger" onClick={() => openReject(row)}>Reject</button>
+                      </div>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {!rows.length && <div className="p-6 text-center text-sm text-muted">No declarations pending verification.</div>}
+        </div>
+      )}
+      <Modal
+        open={Boolean(action)}
+        onClose={() => !saving && setAction(null)}
+        title={action?.type === 'verify' ? 'Verify tax declaration' : 'Reject tax declaration'}
+        description={action ? `${action.row.financial_year} · ${action.row.regime} regime` : ''}
+        size="md"
+        footer={
+          <>
+            <button type="button" className="btn-secondary" onClick={() => setAction(null)} disabled={saving}>Cancel</button>
+            <button type="button" className={action?.type === 'verify' ? 'btn-primary' : 'btn-danger'} onClick={submit} disabled={saving}>{saving && <Spinner className="h-4 w-4" />}{action?.type === 'verify' ? 'Verify' : 'Reject'}</button>
+          </>
+        }
+      >
+        {action && (
+          <div className="space-y-4">
+            <div>
+              <p className="mb-1 text-xs font-semibold text-ink-soft">Submitted declaration</p>
+              <pre className="max-h-40 overflow-auto rounded-xl bg-surface-2 p-3 text-xs text-ink-soft">{JSON.stringify(action.row.declaration_json ?? {}, null, 2)}</pre>
+            </div>
+            <div>
+              <p className="mb-1 text-xs font-semibold text-ink-soft">Proof document IDs</p>
+              <pre className="max-h-24 overflow-auto rounded-xl bg-surface-2 p-3 text-xs text-ink-soft">{JSON.stringify(action.row.proof_document_ids ?? {}, null, 2)}</pre>
+            </div>
+            {action.type === 'verify' ? (
+              <label className="block text-xs font-semibold text-ink-soft">Verified declaration JSON<textarea rows={8} className="input mt-1.5 font-mono text-xs" value={form.declaration_json ?? ''} onChange={(event) => setForm((current) => ({ ...current, declaration_json: event.target.value }))} /></label>
+            ) : (
+              <label className="block text-xs font-semibold text-ink-soft">Rejection reason<textarea rows={3} className="input mt-1.5" value={form.reason ?? ''} onChange={(event) => setForm((current) => ({ ...current, reason: event.target.value }))} /></label>
+            )}
+            <label className="block text-xs font-semibold text-ink-soft">Reviewer notes<textarea rows={2} className="input mt-1.5" value={form.notes ?? ''} onChange={(event) => setForm((current) => ({ ...current, notes: event.target.value }))} /></label>
+          </div>
+        )}
+      </Modal>
+    </>
   )
 }
 

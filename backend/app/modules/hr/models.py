@@ -48,6 +48,12 @@ class Department(TenantBaseModel):
     name: Mapped[str] = mapped_column(String(150), nullable=False, index=True)
     description: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     code: Mapped[Optional[str]] = mapped_column(String(40), nullable=True, index=True)
+    parent_department_id: Mapped[Optional[UUID]] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey("hr_departments.id", ondelete="SET NULL", use_alter=True, name="fk_hr_departments_parent"),
+        nullable=True,
+        index=True,
+    )
     manager_employee_id: Mapped[Optional[UUID]] = mapped_column(
         PGUUID(as_uuid=True),
         ForeignKey("hr_employees.id", use_alter=True, name="fk_hr_departments_manager"),
@@ -61,6 +67,34 @@ class Department(TenantBaseModel):
     __table_args__ = (
         UniqueConstraint("tenant_id", "code", name="uq_hr_departments_tenant_code"),
     )
+
+
+class Position(TenantBaseModel):
+    __tablename__ = "hr_positions"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "code", name="uq_hr_positions_tenant_code"),
+    )
+
+    code: Mapped[str] = mapped_column(String(60), nullable=False, index=True)
+    title: Mapped[str] = mapped_column(String(160), nullable=False)
+    description: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    department_id: Mapped[Optional[UUID]] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("hr_departments.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    reports_to_position_id: Mapped[Optional[UUID]] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey("hr_positions.id", ondelete="SET NULL", use_alter=True, name="fk_hr_positions_reports_to"),
+        nullable=True,
+        index=True,
+    )
+    grade: Mapped[Optional[str]] = mapped_column(String(40), nullable=True, index=True)
+    job_family: Mapped[Optional[str]] = mapped_column(String(80), nullable=True, index=True)
+    employment_category: Mapped[Optional[str]] = mapped_column(String(60), nullable=True)
+    work_location: Mapped[Optional[str]] = mapped_column(String(160), nullable=True)
+    legal_entity: Mapped[Optional[str]] = mapped_column(String(160), nullable=True)
+    min_salary: Mapped[Optional[Decimal]] = mapped_column(Numeric(14, 2), nullable=True)
+    max_salary: Mapped[Optional[Decimal]] = mapped_column(Numeric(14, 2), nullable=True)
+    version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
 
 
 class Employee(TenantBaseModel):
@@ -454,11 +488,16 @@ class TaxDeclaration(TenantBaseModel):
     regime: Mapped[str] = mapped_column(String(20), default="not_declared", nullable=False)
     declaration_json: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
     proof_document_ids: Mapped[Optional[dict[str, Any]]] = mapped_column(JSON, nullable=True)
+    submitted_by_id: Mapped[Optional[UUID]] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
     submitted_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     verified_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     verified_by_id: Mapped[Optional[UUID]] = mapped_column(
         PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )
+    verification_json: Mapped[Optional[dict[str, Any]]] = mapped_column(JSON, nullable=True)
+    rejection_reason: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     status: Mapped[str] = mapped_column(String(20), default="draft", index=True)
 
 
@@ -583,6 +622,29 @@ class AttendanceException(TenantBaseModel):
         PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )
     resolved_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class AttendanceImportBatch(TenantBaseModel):
+    __tablename__ = "hr_attendance_import_batches"
+
+    source: Mapped[str] = mapped_column(String(30), default="essl", nullable=False, index=True)
+    status: Mapped[str] = mapped_column(String(20), default="queued", nullable=False, index=True)
+    start_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    end_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    device_base_url: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
+    csv_text: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    rows_received: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    punches_created: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    punches_existing: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    rows_failed: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    summaries_reconciled: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    max_attempts: Mapped[int] = mapped_column(Integer, default=3, nullable=False)
+    errors_json: Mapped[Optional[dict[str, Any]]] = mapped_column(JSON, nullable=True)
+    last_error: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    started_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    completed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    next_attempt_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class LeavePolicy(TenantBaseModel):
@@ -887,6 +949,12 @@ class Offer(TenantBaseModel):
     expires_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     rejection_reason: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     esignature_reference: Mapped[Optional[str]] = mapped_column(String(160), nullable=True)
+    esign_provider: Mapped[Optional[str]] = mapped_column(String(60), nullable=True)
+    esign_status: Mapped[str] = mapped_column(String(20), default="not_requested", nullable=False, index=True)
+    esign_sign_url: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    esign_requested_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    esign_completed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    esign_declined_reason: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     document_id: Mapped[Optional[UUID]] = mapped_column(PGUUID(as_uuid=True), nullable=True)
     approved_by_id: Mapped[Optional[UUID]] = mapped_column(
         PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True

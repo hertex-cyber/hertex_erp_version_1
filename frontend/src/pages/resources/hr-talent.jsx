@@ -22,6 +22,16 @@ import { useAuth } from '../../store/auth'
 import { toast } from '../../store/toast'
 
 const LEAVE_TYPES = ['casual', 'sick', 'earned', 'unpaid', 'maternity', 'paternity']
+const TAX_DECLARATION_FIELDS = [
+  ['section_80c', 'Section 80C'],
+  ['section_80d', 'Section 80D'],
+  ['hra_exemption', 'HRA exemption'],
+  ['home_loan_interest', 'Home loan interest'],
+  ['lta', 'LTA'],
+  ['nps', 'NPS (80CCD)'],
+  ['other_deductions', 'Other deductions'],
+  ['previous_employer_tds', 'Previous employer TDS'],
+]
 const isoToday = () => new Date().toISOString().slice(0, 10)
 const isoDateTimeLocal = () => new Date(Date.now() + 86400000).toISOString().slice(0, 16)
 
@@ -88,6 +98,100 @@ export function EssPage() {
   const [detail, setDetail] = useState(null)
   const [form16Year, setForm16Year] = useState('2026-27')
   const [form16, setForm16] = useState(null)
+  const [taxDeclarations, setTaxDeclarations] = useState([])
+  const [taxYear, setTaxYear] = useState('2026-27')
+  const [taxForm, setTaxForm] = useState({ regime: 'new', declaration: {}, proofs: '', extra: '' })
+  const [taxSaving, setTaxSaving] = useState(false)
+
+  const hydrateTax = (row) => {
+    if (!row) {
+      setTaxForm({ regime: 'new', declaration: {}, proofs: '', extra: '' })
+      return
+    }
+    const declaration = row.declaration_json ?? {}
+    const known = {}
+    const extra = {}
+    for (const [key, value] of Object.entries(declaration)) {
+      if (TAX_DECLARATION_FIELDS.some(([field]) => field === key)) known[key] = value
+      else extra[key] = value
+    }
+    const rawProofs = row.proof_document_ids
+    const proofs = Array.isArray(rawProofs)
+      ? rawProofs
+      : rawProofs?.documents ?? rawProofs?.document_ids ?? []
+    setTaxForm({
+      regime: row.regime ?? 'new',
+      declaration: known,
+      proofs: Array.isArray(proofs) ? proofs.join(', ') : '',
+      extra: Object.keys(extra).length ? JSON.stringify(extra, null, 2) : '',
+    })
+  }
+
+  const loadTax = async (financialYear) => {
+    try {
+      const response = await api.get(`/hr/ess/tax-declarations/${financialYear}`)
+      hydrateTax(response.data)
+    } catch (requestError) {
+      if (requestError?.response?.status === 404) {
+        hydrateTax(null)
+        toast.success('New declaration', `No saved declaration for ${financialYear}.`)
+      } else {
+        toast.error('Could not load tax declaration', apiErrorMessage(requestError))
+      }
+    }
+  }
+
+  const buildTaxPayload = () => {
+    let extra = {}
+    if (taxForm.extra.trim()) {
+      try {
+        extra = JSON.parse(taxForm.extra)
+      } catch {
+        throw new Error('Additional declaration JSON is invalid.')
+      }
+    }
+    const declaration = { ...extra }
+    for (const [field] of TAX_DECLARATION_FIELDS) {
+      const value = taxForm.declaration[field]
+      if (value !== '' && value !== undefined && value !== null) declaration[field] = value
+    }
+    const proofs = taxForm.proofs.split(',').map((item) => item.trim()).filter(Boolean)
+    return {
+      regime: taxForm.regime,
+      declaration_json: declaration,
+      proof_document_ids: proofs.length ? { documents: proofs } : null,
+    }
+  }
+
+  const saveTax = async (submitAfter = false) => {
+    setTaxSaving(true)
+    try {
+      let payload
+      try {
+        payload = buildTaxPayload()
+      } catch (validationError) {
+        toast.error('Invalid declaration', validationError.message)
+        return
+      }
+      const saved = await api.put(`/hr/ess/tax-declarations/${taxYear}`, payload)
+      let row = saved.data
+      if (submitAfter) {
+        const submitted = await api.post(`/hr/ess/tax-declarations/${taxYear}/submit`)
+        row = submitted.data
+      }
+      hydrateTax(row)
+      toast.success(
+        submitAfter ? 'Declaration submitted' : 'Draft saved',
+        `${taxYear} ${submitAfter ? 'is awaiting HR verification.' : 'draft was saved.'}`,
+      )
+      const listResponse = await api.get('/hr/ess/tax-declarations')
+      setTaxDeclarations(listResponse.data.items ?? [])
+    } catch (requestError) {
+      toast.error(submitAfter ? 'Could not submit declaration' : 'Could not save declaration', apiErrorMessage(requestError))
+    } finally {
+      setTaxSaving(false)
+    }
+  }
 
   const load = async () => {
     setLoading(true)
@@ -113,16 +217,21 @@ export function EssPage() {
         blood_group: me.blood_group ?? '',
         nationality: me.nationality ?? '',
       })
-      const [payResponse, balanceResponse, leaveResponse, attendanceResponse] = await Promise.all([
+      const [payResponse, balanceResponse, leaveResponse, attendanceResponse, taxResponse] = await Promise.all([
         api.get('/hr/ess/payslips', { params: { size: 100 } }),
         api.get('/hr/ess/leave-balances', { params: { size: 100 } }),
         api.get('/hr/ess/leave-requests', { params: { size: 100 } }),
         api.get('/hr/ess/attendance', { params: { size: 100 } }),
+        api.get('/hr/ess/tax-declarations'),
       ])
       setPayslips(payResponse.data.items ?? [])
       setBalances(balanceResponse.data.items ?? [])
       setLeaves(leaveResponse.data.items ?? [])
       setAttendance(attendanceResponse.data.items ?? [])
+      const declarations = taxResponse.data.items ?? []
+      setTaxDeclarations(declarations)
+      const yearRow = declarations.find((row) => row.financial_year === taxYear)
+      if (yearRow) hydrateTax(yearRow)
     } catch (requestError) {
       setError(apiErrorMessage(requestError, 'Unable to load your self-service workspace.'))
     } finally {
@@ -209,8 +318,10 @@ export function EssPage() {
     { id: 'payslips', label: 'Payslips' },
     { id: 'leave', label: 'Leave' },
     { id: 'attendance', label: 'Attendance' },
-    { id: 'tax', label: 'Tax summary' },
+    { id: 'tax', label: 'Tax & declarations' },
   ]
+  const currentTaxDeclaration = taxDeclarations.find((row) => row.financial_year === taxYear) ?? null
+  const taxLocked = ['submitted', 'verified'].includes(currentTaxDeclaration?.status)
 
   return (
     <>
@@ -321,11 +432,74 @@ export function EssPage() {
       )}
       {tab === 'tax' && (
         <div className="space-y-4">
-          <div className="card flex flex-wrap items-end gap-3 p-4">
-            <label className="text-xs font-semibold text-ink-soft">Financial year<input className="input mt-1.5" value={form16Year} onChange={(event) => setForm16Year(event.target.value)} /></label>
-            <button type="button" className="btn-primary" onClick={loadForm16}>Load Form 16 summary</button>
+          <div className="card p-5">
+            <div className="flex flex-wrap items-end justify-between gap-3">
+              <div>
+                <h2 className="text-sm font-semibold">Income-tax declaration & proofs</h2>
+                <p className="mt-1 text-xs text-muted">Declare exemptions and deductions, attach proof document IDs, then submit for HR verification.</p>
+              </div>
+              <div className="flex flex-wrap items-end gap-2">
+                <label className="text-xs font-semibold text-ink-soft">Financial year<input className="input mt-1.5" value={taxYear} onChange={(event) => setTaxYear(event.target.value)} placeholder="2026-27" /></label>
+                <button type="button" className="btn-secondary" onClick={() => loadTax(taxYear)}>Load</button>
+              </div>
+            </div>
+            <div className="mt-4 flex flex-wrap items-center gap-3 rounded-xl bg-surface-2 px-4 py-3 text-xs">
+              <Status value={currentTaxDeclaration?.status ?? 'draft'} />
+              <span className="font-semibold text-ink-soft">Regime: {currentTaxDeclaration?.regime ?? taxForm.regime}</span>
+              {currentTaxDeclaration?.rejection_reason && <span className="text-danger">Rejected: {currentTaxDeclaration.rejection_reason}</span>}
+              {taxLocked && <span className="text-muted">{currentTaxDeclaration.status === 'verified' ? 'Verified declarations are locked.' : 'Submitted declarations are locked until HR verifies or rejects them.'}</span>}
+            </div>
+            <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+              <label className="text-xs font-semibold text-ink-soft">Tax regime<select className="input mt-1.5" value={taxForm.regime} disabled={taxLocked} onChange={(event) => setTaxForm((current) => ({ ...current, regime: event.target.value }))}>{['new', 'old', 'not_declared'].map((regime) => <option key={regime} value={regime}>{regime}</option>)}</select></label>
+              {TAX_DECLARATION_FIELDS.map(([field, label]) => (
+                <label key={field} className="text-xs font-semibold text-ink-soft">
+                  {label}
+                  <input type="number" min="0" className="input mt-1.5" disabled={taxLocked} value={taxForm.declaration[field] ?? ''} onChange={(event) => setTaxForm((current) => ({ ...current, declaration: { ...current.declaration, [field]: event.target.value } }))} />
+                </label>
+              ))}
+            </div>
+            <div className="mt-4 grid gap-4 sm:grid-cols-2">
+              <label className="text-xs font-semibold text-ink-soft">
+                Proof document IDs (comma-separated)
+                <input className="input mt-1.5" disabled={taxLocked} value={taxForm.proofs} onChange={(event) => setTaxForm((current) => ({ ...current, proofs: event.target.value }))} placeholder="UUIDs from your verified employee documents" />
+              </label>
+              <label className="text-xs font-semibold text-ink-soft">
+                Additional declaration JSON
+                <textarea className="input mt-1.5 font-mono text-xs" rows={3} disabled={taxLocked} value={taxForm.extra} onChange={(event) => setTaxForm((current) => ({ ...current, extra: event.target.value }))} placeholder='{"80dd": "0"}' />
+              </label>
+            </div>
+            <div className="mt-4 flex flex-wrap justify-end gap-2">
+              <button type="button" className="btn-secondary" onClick={() => saveTax(false)} disabled={taxSaving || taxLocked}>{taxSaving && <Spinner className="h-4 w-4" />}Save draft</button>
+              <button type="button" className="btn-primary" onClick={() => saveTax(true)} disabled={taxSaving || taxLocked}>{taxSaving && <Spinner className="h-4 w-4" />}Submit declaration</button>
+            </div>
           </div>
-          {form16 && <div className="card p-5"><JsonView value={form16} /></div>}
+          <SimpleTable
+            rows={taxDeclarations}
+            empty="No tax declarations saved yet."
+            columns={[
+              { key: 'financial_year', label: 'Financial year' },
+              { key: 'regime', label: 'Regime', render: (row) => <TypeBadge value={row.regime} /> },
+              { key: 'status', label: 'Status', render: (row) => <Status value={row.status} /> },
+              { key: 'submitted_at', label: 'Submitted', render: (row) => dateLabel(row.submitted_at) },
+              { key: 'verified_at', label: 'Verified', render: (row) => dateLabel(row.verified_at) },
+              { key: 'rejection_reason', label: 'Rejection reason', render: (row) => row.rejection_reason || '—' },
+              {
+                key: 'actions',
+                label: '',
+                render: (row) => (
+                  <button type="button" className="btn-secondary" onClick={() => { setTaxYear(row.financial_year); hydrateTax(row) }}>Edit</button>
+                ),
+              },
+            ]}
+          />
+          <div className="card p-5">
+            <h3 className="mb-3 text-sm font-semibold">Form 16 summary</h3>
+            <div className="flex flex-wrap items-end gap-3">
+              <label className="text-xs font-semibold text-ink-soft">Financial year<input className="input mt-1.5" value={form16Year} onChange={(event) => setForm16Year(event.target.value)} /></label>
+              <button type="button" className="btn-primary" onClick={loadForm16}>Load Form 16 summary</button>
+            </div>
+            {form16 && <div className="mt-4"><JsonView value={form16} /></div>}
+          </div>
         </div>
       )}
       <Modal
@@ -840,7 +1014,7 @@ function OffersPanel() {
         )
       }
       columns={[
-        { key: 'number', label: 'Offer', render: (row) => <Primary title={row.number || String(row.id).slice(0, 8)} subtitle={row.esignature_reference || 'No e-sign reference'} /> },
+        { key: 'number', label: 'Offer', render: (row) => <Primary title={row.number || String(row.id).slice(0, 8)} subtitle={row.esignature_reference ? `${row.esign_status || 'requested'} · ${row.esignature_reference}` : (row.esign_status || 'No e-sign reference')} /> },
         { key: 'application_id', label: 'Application', render: (row) => <Ref lookup="applications" id={row.application_id} /> },
         { key: 'effective_date', label: 'Effective', render: (row) => dateLabel(row.effective_date) },
         { key: 'expires_at', label: 'Expires', render: (row) => dateLabel(row.expires_at) },
@@ -872,6 +1046,19 @@ function OffersPanel() {
           icon: FileText,
           show: (row) => can('hr.recruitment.update') && row.status === 'approved',
           onClick: (row, ctx) => act(row, `/hr/offers/${row.id}/send`, 'Offer sent', ctx),
+        },
+        {
+          label: 'Request e-sign',
+          icon: FileText,
+          show: (row) => can('hr.recruitment.update') && ['approved', 'sent'].includes(row.status) && !['requested', 'signed', 'declined'].includes(row.esign_status),
+          onClick: (row, ctx) => {
+            const signUrl = window.prompt('E-sign signing URL (optional, leave blank for manual):') ?? ''
+            return act(row, `/hr/offers/${row.id}/esign/request`, 'E-sign requested', ctx, {
+              provider: 'manual',
+              notify_candidate: true,
+              ...(signUrl.trim() ? { sign_url: signUrl.trim() } : {}),
+            })
+          },
         },
         {
           label: 'Accept',

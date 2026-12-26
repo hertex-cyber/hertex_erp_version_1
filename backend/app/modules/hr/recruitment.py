@@ -1,10 +1,12 @@
 from datetime import date, datetime, timedelta, timezone
+from types import SimpleNamespace
 from typing import Any
+from uuid import uuid4
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.exceptions import ConflictError, ValidationError
+from app.core.exceptions import ConflictError, NotFoundError, ValidationError
 from app.modules.hr.models import (
     Application,
     Candidate,
@@ -569,6 +571,10 @@ async def decide_offer(
 async def send_offer(db: AsyncSession, user: User, offer: Offer) -> Offer:
     if not can_transition("Offer", offer.status, "send"):
         raise ConflictError("Only approved offers can be sent")
+    if offer.esign_status == "requested":
+        raise ConflictError("Offer e-signature is still pending")
+    if offer.esign_status == "declined":
+        raise ConflictError("Offer e-signature was declined")
     if offer.expires_at is not None:
         expires_at = offer.expires_at
         if expires_at.tzinfo is None:
@@ -582,6 +588,122 @@ async def send_offer(db: AsyncSession, user: User, offer: Offer) -> Offer:
     return offer
 
 
+async def request_esign(
+    db: AsyncSession, user: User, offer: Offer, payload: Any
+) -> Offer:
+    if offer.status not in ("approved", "sent"):
+        raise ConflictError("Only approved or sent offers can request e-signature")
+    if offer.esign_status == "requested":
+        raise ConflictError("Offer e-signature was already requested")
+    if offer.esign_status == "signed":
+        raise ConflictError("Offer is already signed")
+    if offer.esign_status == "declined":
+        raise ConflictError("Declined offer e-signature cannot be re-requested")
+    application = await db.get(Application, offer.application_id)
+    if application is None:
+        raise ValidationError("Offer application is missing")
+    candidate = await db.get(Candidate, application.candidate_id)
+    if candidate is None:
+        raise ValidationError("Offer candidate is missing")
+    await _require_candidate_consent(candidate)
+    sign_url = (payload.sign_url or "").strip() or None
+    now = datetime.now(timezone.utc)
+    reference = offer.esignature_reference or f"ESIGN-{offer.number or str(offer.id)[:8]}-{uuid4().hex[:12].upper()}"
+    offer.esignature_reference = reference
+    offer.esign_provider = payload.provider.strip()
+    offer.esign_status = "requested"
+    offer.esign_sign_url = sign_url
+    offer.esign_requested_at = now
+    offer.esign_completed_at = None
+    offer.esign_declined_reason = None
+    offer.version += 1
+    await db.flush()
+    await enqueue_event(
+        db,
+        user,
+        "recruitment.offer.esign_requested",
+        "Offer",
+        offer.id,
+        {
+            "offer_id": str(offer.id),
+            "offer_number": offer.number,
+            "reference": reference,
+            "provider": offer.esign_provider,
+            "sign_url": sign_url,
+        },
+        idempotency_key=f"offer.esign.request:{reference}",
+        correlation_id=offer.number,
+    )
+    if payload.notify_candidate and candidate.email:
+        signing_link = sign_url or reference
+        await record_notification(
+            db,
+            user,
+            SimpleNamespace(
+                channel="email",
+                to=candidate.email,
+                body=f"Please review and sign your offer {offer.number or ''} using {signing_link}.",
+                template="offer_esign_request",
+                purpose="offer_esign",
+                candidate_id=candidate.id,
+                application_id=application.id,
+            ),
+        )
+    return offer
+
+
+async def handle_esign_callback(
+    db: AsyncSession, payload: Any, *, user: User | None = None
+) -> Offer:
+    reference = payload.reference.strip()
+    stmt = select(Offer).where(Offer.esignature_reference == reference)
+    if user is not None and user.tenant_id and not user.is_superuser:
+        stmt = stmt.where(Offer.tenant_id == user.tenant_id)
+    offer = await db.scalar(stmt)
+    if offer is None:
+        raise NotFoundError("Unknown e-signature reference")
+    if offer.esign_status == "signed" and payload.event == "signed":
+        return offer
+    if offer.esign_status in ("signed", "declined"):
+        raise ConflictError(f"Offer e-signature is already {offer.esign_status}")
+    if offer.esign_status != "requested":
+        raise ConflictError("Offer e-signature was not requested")
+    actor = user or await db.get(User, offer.created_by_id)
+    if actor is None:
+        raise ValidationError("Offer actor is missing for e-signature callback")
+    now = datetime.now(timezone.utc)
+    offer.esign_status = "signed" if payload.event == "signed" else "declined"
+    offer.esign_completed_at = now if payload.event == "signed" else None
+    offer.esign_declined_reason = (
+        (payload.reason or "Declined by signer") if payload.event == "declined" else None
+    )
+    offer.version += 1
+    await db.flush()
+    event_name = (
+        "recruitment.offer.esign_completed"
+        if payload.event == "signed"
+        else "recruitment.offer.esign_declined"
+    )
+    await enqueue_event(
+        db,
+        actor,
+        event_name,
+        "Offer",
+        offer.id,
+        {
+            "offer_id": str(offer.id),
+            "offer_number": offer.number,
+            "reference": reference,
+            "provider": offer.esign_provider,
+            "signer_name": payload.signer_name,
+            "reason": offer.esign_declined_reason,
+        },
+        idempotency_key=f"offer.esign.callback:{reference}:{payload.event}",
+        correlation_id=offer.number,
+    )
+    return offer
+
+
 async def accept_offer(
     db: AsyncSession, user: User, offer: Offer, *, employee_code: str | None, date_of_joining: date | None
 ) -> tuple[Offer, Employee]:
@@ -592,6 +714,10 @@ async def accept_offer(
         return offer, employee
     if not can_transition("Offer", offer.status, "accept"):
         raise ConflictError("Only sent offers can be accepted")
+    if offer.esign_status == "requested":
+        raise ConflictError("Offer e-signature is still pending")
+    if offer.esign_status == "declined":
+        raise ConflictError("Offer e-signature was declined")
     application = await db.get(Application, offer.application_id)
     if application is None:
         raise ValidationError("Offer application is missing")

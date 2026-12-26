@@ -101,6 +101,7 @@ class DepartmentBase(ORMModel):
     name: str = Field(min_length=1, max_length=150)
     description: Optional[str] = None
     code: Optional[str] = None
+    parent_department_id: Optional[UUID] = None
     manager_employee_id: Optional[UUID] = None
     cost_center_code: Optional[str] = None
     effective_from: Optional[date] = None
@@ -115,6 +116,7 @@ class DepartmentUpdate(ORMModel):
     name: Optional[str] = None
     description: Optional[str] = None
     code: Optional[str] = None
+    parent_department_id: Optional[UUID] = None
     manager_employee_id: Optional[UUID] = None
     cost_center_code: Optional[str] = None
     effective_from: Optional[date] = None
@@ -127,8 +129,65 @@ class DepartmentRead(ORMModel):
     name: str
     description: Optional[str] = None
     code: Optional[str] = None
+    parent_department_id: Optional[UUID] = None
+    manager_employee_id: Optional[UUID] = None
     is_active: bool
+    cost_center_code: Optional[str] = None
+    effective_from: Optional[date] = None
+    effective_to: Optional[date] = None
+    version: int = 1
     created_at: datetime
+
+
+class PositionCreate(ORMModel):
+    model_config = ConfigDict(extra="forbid")
+
+    code: str = Field(min_length=1, max_length=60)
+    title: str = Field(min_length=1, max_length=160)
+    description: Optional[str] = None
+    department_id: Optional[UUID] = None
+    reports_to_position_id: Optional[UUID] = None
+    grade: Optional[str] = Field(default=None, max_length=40)
+    job_family: Optional[str] = Field(default=None, max_length=80)
+    employment_category: Optional[str] = Field(default=None, max_length=60)
+    work_location: Optional[str] = Field(default=None, max_length=160)
+    legal_entity: Optional[str] = Field(default=None, max_length=160)
+    min_salary: Optional[Decimal] = Field(default=None, ge=0)
+    max_salary: Optional[Decimal] = Field(default=None, ge=0)
+
+
+class PositionUpdate(ORMModel):
+    model_config = ConfigDict(extra="forbid")
+
+    title: Optional[str] = Field(default=None, min_length=1, max_length=160)
+    description: Optional[str] = None
+    department_id: Optional[UUID] = None
+    reports_to_position_id: Optional[UUID] = None
+    grade: Optional[str] = Field(default=None, max_length=40)
+    job_family: Optional[str] = Field(default=None, max_length=80)
+    employment_category: Optional[str] = Field(default=None, max_length=60)
+    work_location: Optional[str] = Field(default=None, max_length=160)
+    legal_entity: Optional[str] = Field(default=None, max_length=160)
+    min_salary: Optional[Decimal] = Field(default=None, ge=0)
+    max_salary: Optional[Decimal] = Field(default=None, ge=0)
+    is_active: Optional[bool] = None
+
+
+class EmployeeAssignmentRequest(ORMModel):
+    model_config = ConfigDict(extra="forbid")
+
+    effective_date: Optional[date] = None
+    department_id: Optional[UUID] = None
+    position_code: Optional[str] = Field(default=None, max_length=60)
+    designation: Optional[str] = Field(default=None, max_length=150)
+    grade: Optional[str] = Field(default=None, max_length=40)
+    reporting_manager_id: Optional[UUID] = None
+    work_location: Optional[str] = Field(default=None, max_length=160)
+    legal_entity: Optional[str] = Field(default=None, max_length=160)
+    cost_center_code: Optional[str] = Field(default=None, max_length=60)
+    reason: Optional[str] = None
+    notes: Optional[str] = None
+    record_movement: bool = True
 
 
 class EmployeeBase(ORMModel):
@@ -146,6 +205,12 @@ class EmployeeBase(ORMModel):
     date_of_birth: Optional[date] = None
     date_of_exit: Optional[date] = None
     employment_type: str = "full_time"
+    gender: Optional[str] = None
+    marital_status: Optional[str] = None
+    blood_group: Optional[str] = None
+    nationality: Optional[str] = None
+    resident_status: Optional[str] = None
+    age_band: Optional[str] = None
     salary: Decimal = Decimal("0")
     bank_account: Optional[str] = None
     pan_number: Optional[str] = None
@@ -191,6 +256,12 @@ class EmployeeUpdate(ORMModel):
     date_of_birth: Optional[date] = None
     date_of_exit: Optional[date] = None
     employment_type: Optional[str] = None
+    gender: Optional[str] = None
+    marital_status: Optional[str] = None
+    blood_group: Optional[str] = None
+    nationality: Optional[str] = None
+    resident_status: Optional[str] = None
+    age_band: Optional[str] = None
     bank_account: Optional[str] = None
     pan_number: Optional[str] = None
     uan_number: Optional[str] = None
@@ -282,6 +353,8 @@ class EmployeeRead(ORMModel):
     status: str
     is_active: bool
     tax_regime: Optional[str] = None
+    resident_status: Optional[str] = None
+    age_band: Optional[str] = None
     pf_eligible: Optional[bool] = None
     esi_eligible: Optional[bool] = None
     pf_state: Optional[str] = None
@@ -376,10 +449,26 @@ class PunchCreate(ORMModel):
 
 
 class EsslImportRequest(ORMModel):
+    model_config = ConfigDict(extra="forbid")
+
     start_date: date
     end_date: date
     device_base_url: Optional[str] = None
     app_key: Optional[str] = None
+    retries: int = Field(default=2, ge=0, le=5)
+    timeout_seconds: float = Field(default=15.0, gt=0, le=120)
+    retry_backoff_seconds: float = Field(default=0.5, ge=0, le=10)
+    reconcile: bool = True
+    async_processing: bool = False
+
+
+class AttendanceCsvImportRequest(ORMModel):
+    model_config = ConfigDict(extra="forbid")
+
+    csv_text: str = Field(min_length=1)
+    source: str = Field(default="csv", min_length=1, max_length=30)
+    reconcile: bool = True
+    async_processing: bool = False
 
 
 class AttendanceReconcileRequest(ORMModel):
@@ -490,6 +579,30 @@ class EmployeeDocumentCreate(ORMModel):
 
 class EmployeeDocumentVerifyRequest(ORMModel):
     status: Literal["verified", "rejected"] = "verified"
+    notes: Optional[str] = None
+
+
+class TaxDeclarationSaveRequest(ORMModel):
+    model_config = ConfigDict(extra="forbid")
+
+    regime: Literal["old", "new", "not_declared"] = "new"
+    declaration_json: dict[str, Any] = Field(default_factory=dict)
+    proof_document_ids: Optional[dict[str, Any]] = None
+
+
+class TaxDeclarationVerifyRequest(ORMModel):
+    model_config = ConfigDict(extra="forbid")
+
+    verified_declaration_json: Optional[dict[str, Any]] = None
+    proof_status: Optional[dict[str, Any]] = None
+    notes: Optional[str] = None
+
+
+class TaxDeclarationRejectRequest(ORMModel):
+    model_config = ConfigDict(extra="forbid")
+
+    reason: str = Field(min_length=1, max_length=500)
+    proof_status: Optional[dict[str, Any]] = None
     notes: Optional[str] = None
 
 
@@ -775,6 +888,23 @@ class OfferDecisionRequest(ORMModel):
 class OfferAcceptRequest(ORMModel):
     employee_code: Optional[str] = None
     date_of_joining: Optional[date] = None
+
+
+class OfferEsignRequest(ORMModel):
+    model_config = ConfigDict(extra="forbid")
+
+    provider: str = Field(default="manual", min_length=1, max_length=60)
+    sign_url: Optional[str] = Field(default=None, max_length=1000)
+    notify_candidate: bool = True
+
+
+class OfferEsignCallbackRequest(ORMModel):
+    model_config = ConfigDict(extra="forbid")
+
+    reference: str = Field(min_length=1, max_length=160)
+    event: Literal["signed", "declined"]
+    signer_name: Optional[str] = Field(default=None, max_length=160)
+    reason: Optional[str] = Field(default=None, max_length=500)
 
 
 class HrNotificationRequest(ORMModel):

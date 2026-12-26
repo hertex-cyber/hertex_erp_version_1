@@ -4,6 +4,7 @@ import asyncio
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.modules.hr.attendance import process_due_import_batches
 from app.modules.hr.outbox import dispatch_outbox
 from app.tasks.settings_sweeps import TaskSessionLocal
 
@@ -23,9 +24,31 @@ async def _run_dispatch() -> dict:
         return result
 
 
-TASKS = {"hertex.hr.outbox.dispatch": hr_outbox_dispatch}
+async def _process_batches(db: AsyncSession) -> dict:
+    return await process_due_import_batches(db, limit=20)
+
+
+def hr_attendance_batches() -> dict:
+    return asyncio.run(_run_batches())
+
+
+async def _run_batches() -> dict:
+    async with TaskSessionLocal() as db:
+        result = await _process_batches(db)
+        await db.commit()
+        return result
+
+
+TASKS = {
+    "hertex.hr.outbox.dispatch": hr_outbox_dispatch,
+    "hertex.hr.attendance.process_batches": hr_attendance_batches,
+}
 BEAT_SCHEDULE = {
     "hr-outbox-dispatch": {"task": "hertex.hr.outbox.dispatch", "schedule": 60.0},
+    "hr-attendance-batches": {
+        "task": "hertex.hr.attendance.process_batches",
+        "schedule": 60.0,
+    },
 }
 
 

@@ -338,7 +338,12 @@ async def generate_payroll(
         payroll_gross = money(prorated_gross + overtime_pay)
 
         declaration = await _tax_declaration(db, run.tenant_id, employee.id, run.period)
-        declaration_json = declaration.declaration_json if declaration else {}
+        if declaration is not None:
+            from app.modules.hr.tax import payroll_declaration
+
+            declaration_json = payroll_declaration(declaration)
+        else:
+            declaration_json = {}
         ytd_tds, ytd_pt = await _ytd_values(db, run.tenant_id, employee.id, run.period)
         fy_month = ((on_date.month - 4) % 12) + 1
         months_remaining = 13 - fy_month if (ytd_tds > 0 or ytd_pt > 0) else 12

@@ -52,7 +52,7 @@ MODULE_RESOURCES: dict[str, list[str]] = {
         "attendancepunch", "attendanceexception", "leavepolicy", "leavebalance",
         "leaveledger", "statutoryruleset", "statutoryrule", "payrolladjustment",
         "statutorychallan", "compliance", "compliancereport", "recruitment",
-        "requisition", "jobposting", "candidate",
+        "requisition", "jobposting", "candidate", "position",
         "application", "pipelinestage", "interview", "offer", "recruitmentactivity",
         "aisignal", "outbox",
     ],

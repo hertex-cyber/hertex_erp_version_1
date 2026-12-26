@@ -231,26 +231,71 @@ def _surcharge(taxable: Decimal, base_tax: Decimal) -> Decimal:
 
 def _capped_deductions(declaration: dict[str, Any], regime: str) -> Decimal:
     declared = declaration.get("deductions") or {}
+    if not isinstance(declared, dict):
+        declared = {}
     if regime == "new":
-        allowed = {"employer_nps": Decimal("0")}
         return ZERO
     caps = {
         "80c": Decimal("150000"),
+        "section80c": Decimal("150000"),
         "80ccc": Decimal("150000"),
         "80ccd1b": Decimal("50000"),
-        "80d": Decimal("25000"),
+        "80ccd1": Decimal("50000"),
+        "nps": Decimal("50000"),
+        "80d": Decimal("100000"),
         "80e": Decimal("0"),
         "80g": Decimal("0"),
+        "80gg": Decimal("60000"),
         "80tta": Decimal("10000"),
         "80ttb": Decimal("50000"),
         "80u": Decimal("125000"),
+        "80dd": Decimal("125000"),
+        "80ddb": Decimal("100000"),
+        "80ee": Decimal("50000"),
+        "80eea": Decimal("150000"),
+        "80eeb": Decimal("50000"),
+        "home_loan_interest": Decimal("200000"),
+        "lta": Decimal("0"),
+        "other_exemptions": Decimal("0"),
+        "other_deductions": Decimal("0"),
     }
+    flat_keys = {
+        "section_80c",
+        "80c",
+        "80ccd_1b",
+        "80ccd_2",
+        "80d",
+        "80dd",
+        "80ddb",
+        "80e",
+        "80ee",
+        "80eea",
+        "80eeb",
+        "80g",
+        "80gg",
+        "80tta",
+        "80ttb",
+        "80u",
+        "nps",
+        "home_loan_interest",
+        "lta",
+        "other_exemptions",
+        "other_deductions",
+    }
+    for key in flat_keys:
+        if key in declaration and key not in declared:
+            declared = {**declared, key: declaration[key]}
     total = ZERO
     for key, value in declared.items():
         normalized = str(key).lower().replace("_", "")
         cap = caps.get(normalized)
         amount = max(ZERO, money(value))
-        total += min(amount, cap) if cap and cap > 0 else (amount if cap == Decimal("0") else amount * Decimal("0"))
+        if cap is None:
+            continue
+        if cap == Decimal("0"):
+            total += amount
+        else:
+            total += min(amount, cap)
     return total
 
 
@@ -269,11 +314,14 @@ def compute_tds(
         return ZERO, ["missing_tds_config"]
     if not is_verified(config):
         errors.append("unverified_tds_rule")
+    declaration = declaration or {}
     regime = (employee.tax_regime or "not_declared").lower()
-    if regime == "not_declared":
+    declared_regime = str(declaration.get("regime") or "").lower()
+    if declared_regime in ("old", "new"):
+        regime = declared_regime
+    elif regime not in ("old", "new"):
         errors.append("tax_regime_not_declared")
         regime = "new"
-    declaration = declaration or {}
     annual_gross = gross * 12
     if regime == "new":
         standard_deduction = money(config.get("standard_deduction", 0))

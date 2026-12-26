@@ -36,7 +36,13 @@ from app.modules.hr import (
     payroll as payroll_service,
 )
 from app.modules.hr import (
+    positions as positions_service,
+)
+from app.modules.hr import (
     recruitment as recruitment_service,
+)
+from app.modules.hr import (
+    tax as tax_service,
 )
 from app.modules.hr.field_policy import encrypt_employee_write, serialize_employee
 from app.modules.hr.models import (
@@ -44,6 +50,7 @@ from app.modules.hr.models import (
     Application,
     Attendance,
     AttendanceException,
+    AttendanceImportBatch,
     AttendancePunch,
     Candidate,
     CompOffCredit,
@@ -68,6 +75,7 @@ from app.modules.hr.models import (
     PayrollRun,
     Payslip,
     PipelineStage,
+    Position,
     RecruitmentActivity,
     Requisition,
     SalaryComponent,
@@ -91,6 +99,7 @@ from app.modules.hr.schemas import (
     AttendanceCreate,
     AttendanceExceptionResolveRequest,
     AttendanceRead,
+    AttendanceCsvImportRequest,
     AttendanceReconcileRequest,
     AttendanceUpdate,
     ComplianceAcknowledgeRequest,
@@ -103,6 +112,7 @@ from app.modules.hr.schemas import (
     CandidateConsentUpdate,
     CandidateTalentPoolRequest,
     CompOffCreditCreate,
+    EmployeeAssignmentRequest,
     EmployeeCompensationRequest,
     EmployeeDocumentCreate,
     EmployeeDocumentVerifyRequest,
@@ -141,6 +151,8 @@ from app.modules.hr.schemas import (
     OfferAcceptRequest,
     OfferCreateRequest,
     OfferDecisionRequest,
+    OfferEsignCallbackRequest,
+    OfferEsignRequest,
     OutboxDispatchRequest,
     PayrollAdjustmentCreate,
     PublicApplicationRequest,
@@ -153,6 +165,8 @@ from app.modules.hr.schemas import (
     PayslipRead,
     PayslipUpdate,
     PayslipVoidRequest,
+    PositionCreate,
+    PositionUpdate,
     PunchCreate,
     RosterEntryCreate,
     RequisitionCreate,
@@ -169,6 +183,9 @@ from app.modules.hr.schemas import (
     AttendanceRegularizeRequest,
     StatutoryRuleSetUpdate,
     StatutoryRuleUpdate,
+    TaxDeclarationRejectRequest,
+    TaxDeclarationSaveRequest,
+    TaxDeclarationVerifyRequest,
     strict_model_schema,
 )
 from app.modules.hr.statutory import missing_rule_keys, money, unverified_rule_keys
@@ -616,12 +633,89 @@ async def import_attendance(
     key, cached = await _idempotent(request, db, user, f"{request.method}:{request.url.path}")
     if cached is not None:
         return cached
-    result = await attendance_service.import_essl(db, user, payload)
+    try:
+        result = await attendance_service.import_essl(db, user, payload)
+    except ValidationError:
+        await db.commit()
+        raise
     await _audit(db, user, request, "import", "Attendance", user.id, result)
     await db.commit()
     await _store_idempotent(request, db, user, f"{request.method}:{request.url.path}", key, result)
     await db.commit()
     return result
+
+
+@router.post("/attendance/import/csv", tags=["HR · Attendance"])
+async def import_attendance_csv(
+    payload: AttendanceCsvImportRequest,
+    request: Request,
+    user: User = Depends(require_attendance_import),
+    db: AsyncSession = Depends(get_db),
+):
+    key, cached = await _idempotent(request, db, user, f"{request.method}:{request.url.path}")
+    if cached is not None:
+        return cached
+    try:
+        result = await attendance_service.import_csv(db, user, payload)
+    except ValidationError:
+        await db.commit()
+        raise
+    await _audit(db, user, request, "import_csv", "Attendance", user.id, result)
+    await db.commit()
+    await _store_idempotent(request, db, user, f"{request.method}:{request.url.path}", key, result)
+    await db.commit()
+    return result
+
+
+@router.get("/attendance/import/batches", tags=["HR · Attendance"])
+async def list_attendance_import_batches(
+    page: int = Query(1, ge=1),
+    size: int = Query(20, ge=1, le=200),
+    status: Optional[str] = Query(default=None),
+    user: User = Depends(require_attendance_read),
+    db: AsyncSession = Depends(get_db),
+):
+    rows, total = await attendance_service.list_import_batches(
+        db, user, page=page, size=size, status=status
+    )
+    return _page(
+        [attendance_service.batch_payload(row) for row in rows],
+        total,
+        page,
+        size,
+    )
+
+
+@router.get("/attendance/import/batches/{batch_id}", tags=["HR · Attendance"])
+async def get_attendance_import_batch(
+    batch_id: UUID,
+    user: User = Depends(require_attendance_read),
+    db: AsyncSession = Depends(get_db),
+):
+    batch = await attendance_service.get_import_batch(db, user, batch_id)
+    return attendance_service.batch_payload(batch)
+
+
+@router.post("/attendance/import/batches/{batch_id}/retry", tags=["HR · Attendance"])
+async def retry_attendance_import_batch(
+    batch_id: UUID,
+    request: Request,
+    user: User = Depends(require_attendance_import),
+    db: AsyncSession = Depends(get_db),
+):
+    batch = await attendance_service.retry_import_batch(db, user, batch_id)
+    await _audit(
+        db,
+        user,
+        request,
+        "retry_import",
+        "AttendanceImportBatch",
+        batch.id,
+        {"status": batch.status, "attempts": batch.attempts},
+    )
+    await db.commit()
+    await db.refresh(batch)
+    return attendance_service.batch_payload(batch)
 
 
 @router.post("/attendance/reconcile", tags=["HR · Attendance"])
@@ -1687,6 +1781,51 @@ async def send_offer(
     await db.commit()
     await db.refresh(offer)
     return offer
+
+
+@router.post("/offers/{offer_id}/esign/request", response_model=HRRecordRead, tags=["HR · Recruitment"])
+async def request_offer_esign(
+    offer_id: UUID,
+    payload: OfferEsignRequest,
+    request: Request,
+    user: User = Depends(require_recruitment_write),
+    db: AsyncSession = Depends(get_db),
+):
+    offer = await _get(db, Offer, offer_id, user)
+    offer = await recruitment_service.request_esign(db, user, offer, payload)
+    await _audit(
+        db,
+        user,
+        request,
+        "request_esign",
+        "Offer",
+        offer.id,
+        {"provider": offer.esign_provider, "reference": offer.esignature_reference},
+    )
+    await db.commit()
+    await db.refresh(offer)
+    return offer
+
+
+@router.post("/recruitment/esign/callback", tags=["HR · Recruitment"])
+async def offer_esign_callback(
+    payload: OfferEsignCallbackRequest,
+    db: AsyncSession = Depends(get_db),
+):
+    offer = await recruitment_service.handle_esign_callback(db, payload)
+    await db.commit()
+    await db.refresh(offer)
+    return {
+        "offer_id": str(offer.id),
+        "offer_number": offer.number,
+        "reference": offer.esignature_reference,
+        "offer_status": offer.status,
+        "esign_status": offer.esign_status,
+        "esign_completed_at": (
+            offer.esign_completed_at.isoformat() if offer.esign_completed_at else None
+        ),
+        "esign_declined_reason": offer.esign_declined_reason,
+    }
 
 
 @router.post("/offers/{offer_id}/accept", response_model=EmployeeRead, tags=["HR · Recruitment"])
@@ -4060,6 +4199,155 @@ async def ess_form16(
     }
 
 
+def _tax_record(row: TaxDeclaration) -> dict[str, Any]:
+    return HRRecordRead.model_validate(row).model_dump(mode="json")
+
+
+@router.get("/ess/tax-declarations", tags=["HR · ESS"])
+async def ess_tax_declarations(
+    financial_year: Optional[str] = None,
+    user: User = Depends(require_ess),
+    db: AsyncSession = Depends(get_db),
+):
+    employee = await _self_employee_optional(db, user)
+    if employee is None:
+        return {"items": [], "total": 0}
+    rows = await tax_service.list_declarations(db, employee, financial_year)
+    return {"items": [_tax_record(row) for row in rows], "total": len(rows)}
+
+
+@router.get("/ess/tax-declarations/{financial_year}", tags=["HR · ESS"])
+async def ess_tax_declaration(
+    financial_year: str,
+    user: User = Depends(require_ess),
+    db: AsyncSession = Depends(get_db),
+):
+    employee = await _self_employee(db, user)
+    row = await tax_service.get_declaration(db, employee, financial_year)
+    if row is None:
+        raise NotFoundError("Tax declaration not found")
+    return _tax_record(row)
+
+
+@router.put("/ess/tax-declarations/{financial_year}", tags=["HR · ESS"])
+@router.post("/ess/tax-declarations/{financial_year}", tags=["HR · ESS"])
+async def save_ess_tax_declaration(
+    financial_year: str,
+    payload: TaxDeclarationSaveRequest,
+    request: Request,
+    user: User = Depends(require_ess),
+    db: AsyncSession = Depends(get_db),
+):
+    employee = await _self_employee(db, user)
+    row = await tax_service.save_draft(db, employee, user, financial_year, payload)
+    await _audit(
+        db,
+        user,
+        request,
+        "self_save_tax_declaration",
+        "TaxDeclaration",
+        row.id,
+        {"financial_year": row.financial_year, "regime": row.regime, "status": row.status},
+    )
+    await db.commit()
+    await db.refresh(row)
+    return _tax_record(row)
+
+
+@router.post("/ess/tax-declarations/{financial_year}/submit", tags=["HR · ESS"])
+async def submit_ess_tax_declaration(
+    financial_year: str,
+    request: Request,
+    user: User = Depends(require_ess),
+    db: AsyncSession = Depends(get_db),
+):
+    employee = await _self_employee(db, user)
+    row = await tax_service.submit_declaration(db, employee, user, financial_year)
+    await _audit(
+        db,
+        user,
+        request,
+        "self_submit_tax_declaration",
+        "TaxDeclaration",
+        row.id,
+        {"financial_year": row.financial_year, "regime": row.regime, "status": row.status},
+    )
+    await db.commit()
+    await db.refresh(row)
+    return _tax_record(row)
+
+
+@router.get("/tax-declarations/pending", tags=["HR · TaxDeclaration"])
+async def pending_tax_declarations(
+    page: int = Query(1, ge=1),
+    size: int = Query(20, ge=1, le=200),
+    employee_id: Optional[UUID] = None,
+    user: User = Depends(require_permissions("hr.taxdeclaration.read")),
+    db: AsyncSession = Depends(get_db),
+):
+    conditions = [TaxDeclaration.status == "submitted"]
+    if employee_id is not None:
+        conditions.append(TaxDeclaration.employee_id == employee_id)
+    count_stmt = select(func.count()).select_from(TaxDeclaration).where(*conditions)
+    total = int((await db.scalar(_scoped(count_stmt, user, TaxDeclaration.tenant_id))) or 0)
+    stmt = (
+        _scoped(select(TaxDeclaration).where(*conditions), user, TaxDeclaration.tenant_id)
+        .order_by(TaxDeclaration.submitted_at.desc())
+        .offset((page - 1) * size)
+        .limit(size)
+    )
+    items = list((await db.scalars(stmt)).all())
+    return _page([_tax_record(row) for row in items], total, page, size)
+
+
+@router.post("/tax-declarations/{declaration_id}/verify", tags=["HR · TaxDeclaration"])
+async def verify_tax_declaration(
+    declaration_id: UUID,
+    request: Request,
+    payload: Optional[TaxDeclarationVerifyRequest] = None,
+    user: User = Depends(require_permissions("hr.taxdeclaration.update")),
+    db: AsyncSession = Depends(get_db),
+):
+    row = await tax_service.verify_declaration(
+        db, user, declaration_id, payload or TaxDeclarationVerifyRequest()
+    )
+    await _audit(
+        db,
+        user,
+        request,
+        "verify_tax_declaration",
+        "TaxDeclaration",
+        row.id,
+        {"status": row.status, "regime": row.regime},
+    )
+    await db.commit()
+    await db.refresh(row)
+    return _tax_record(row)
+
+
+@router.post("/tax-declarations/{declaration_id}/reject", tags=["HR · TaxDeclaration"])
+async def reject_tax_declaration(
+    declaration_id: UUID,
+    payload: TaxDeclarationRejectRequest,
+    request: Request,
+    user: User = Depends(require_permissions("hr.taxdeclaration.update")),
+    db: AsyncSession = Depends(get_db),
+):
+    row = await tax_service.reject_declaration(db, user, declaration_id, payload)
+    await _audit(
+        db,
+        user,
+        request,
+        "reject_tax_declaration",
+        "TaxDeclaration",
+        row.id,
+        {"status": row.status, "reason": row.rejection_reason},
+    )
+    await db.commit()
+    await db.refresh(row)
+    return _tax_record(row)
+
+
 @router.get("/mss/team", tags=["HR · MSS"])
 async def mss_team(
     user: User = Depends(require_mss),
@@ -4401,6 +4689,105 @@ async def adverse_impact_analytics(
     db: AsyncSession = Depends(get_db),
 ):
     return await _hr_report(db, user, "adverse_impact")
+
+
+@router.get("/positions", response_model=Page[HRRecordRead], tags=["HR · Positions"])
+async def list_positions(
+    page: int = Query(1, ge=1),
+    size: int = Query(20, ge=1, le=200),
+    department_id: Optional[UUID] = None,
+    is_active: Optional[bool] = None,
+    q: Optional[str] = None,
+    user: User = Depends(require_permissions("hr.position.read")),
+    db: AsyncSession = Depends(get_db),
+):
+    conditions = []
+    if department_id is not None:
+        conditions.append(Position.department_id == department_id)
+    if is_active is not None:
+        conditions.append(Position.is_active == is_active)
+    if q:
+        like = f"%{q.strip().lower()}%"
+        conditions.append(
+            func.lower(Position.title).like(like) | func.lower(Position.code).like(like)
+        )
+    count_stmt = select(func.count()).select_from(Position).where(*conditions)
+    total = int((await db.scalar(_scoped(count_stmt, user, Position.tenant_id))) or 0)
+    stmt = (
+        _scoped(select(Position).where(*conditions), user, Position.tenant_id)
+        .order_by(Position.title, Position.code)
+        .offset((page - 1) * size)
+        .limit(size)
+    )
+    rows = list((await db.scalars(stmt)).all())
+    return _page(rows, total, page, size)
+
+
+@router.post("/positions", response_model=HRRecordRead, status_code=201, tags=["HR · Positions"])
+async def create_position(
+    payload: PositionCreate,
+    request: Request,
+    user: User = Depends(require_permissions("hr.position.create")),
+    db: AsyncSession = Depends(get_db),
+):
+    position = await positions_service.create_position(db, user, payload)
+    await _audit(db, user, request, "create", "Position", position.id, payload.model_dump())
+    await db.commit()
+    await db.refresh(position)
+    return position
+
+
+@router.patch("/positions/{position_id}", response_model=HRRecordRead, tags=["HR · Positions"])
+async def update_position(
+    position_id: UUID,
+    payload: PositionUpdate,
+    request: Request,
+    user: User = Depends(require_permissions("hr.position.update")),
+    db: AsyncSession = Depends(get_db),
+):
+    position = await _get(db, Position, position_id, user)
+    position = await positions_service.update_position(db, user, position, payload)
+    await _audit(
+        db, user, request, "update", "Position", position.id, payload.model_dump(exclude_unset=True)
+    )
+    await db.commit()
+    await db.refresh(position)
+    return position
+
+
+@router.post("/employees/{employee_id}/assignment", tags=["HR · Employees"])
+async def assign_employee(
+    employee_id: UUID,
+    payload: EmployeeAssignmentRequest,
+    request: Request,
+    user: User = Depends(require_employee_write),
+    db: AsyncSession = Depends(get_db),
+):
+    employee = await _get(db, Employee, employee_id, user)
+    employee, movement = await positions_service.assign_employee(db, user, employee, payload)
+    await _audit(
+        db,
+        user,
+        request,
+        "assignment",
+        "Employee",
+        employee.id,
+        payload.model_dump(exclude_unset=True),
+    )
+    await db.commit()
+    await db.refresh(employee)
+    movement_payload = (
+        HRRecordRead.model_validate(movement).model_dump(mode="json") if movement else None
+    )
+    return {"employee": serialize_employee(employee, user), "movement": movement_payload}
+
+
+@router.get("/org-chart", tags=["HR · Positions"])
+async def org_chart(
+    user: User = Depends(require_permissions("hr.position.read")),
+    db: AsyncSession = Depends(get_db),
+):
+    return await positions_service.org_chart(db, user)
 
 
 async def employee_create_guard(db, user, data):
@@ -4805,8 +5192,9 @@ for cfg in (
         "permission_prefix": "hr.taxdeclaration",
         "entity": "TaxDeclaration",
         "search_fields": (),
-        "create_guard": reference_create_guard,
-        "update_guard": reference_update_guard,
+        "create_enabled": False,
+        "update_enabled": False,
+        "delete_enabled": False,
     },
     {
         "model": EmployeeDocument,

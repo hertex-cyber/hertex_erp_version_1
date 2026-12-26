@@ -274,6 +274,8 @@ const RAW_NAV_GROUPS = [
       { label: 'My self-service', to: '/hr/ess', icon: UserRound, permission: 'hr.ess.use' },
       { label: 'Team approvals', to: '/hr/mss', icon: Users, permission: 'hr.mss.use' },
       { label: 'Departments', to: '/hr/departments', icon: Building2, permission: 'hr.department.read' },
+      { label: 'Positions & org chart', to: '/hr/positions', icon: GitBranch, permission: 'hr.position.read' },
+      { label: 'Tax declarations', to: '/hr/tax-declarations', icon: FileText, permission: 'hr.taxdeclaration.read' },
       { label: 'Attendance', to: '/hr/attendance', icon: CalendarCheck, permission: 'hr.attendance.read' },
       { label: 'Shifts & holidays', to: '/hr/shifts', icon: CalendarCheck, permission: 'hr.attendance.read' },
       { label: 'Leave requests', to: '/hr/leave', icon: CalendarDays, permission: 'hr.leaverequest.read' },
