@@ -187,6 +187,30 @@
     background: linear-gradient(180deg, rgba(255, 105, 0, 0.9), rgba(255, 105, 0, 0.35));
   }
 
+  .nav-tabs {
+    scroll-behavior: smooth;
+    overscroll-behavior-x: contain;
+    scrollbar-width: thin;
+    scrollbar-color: rgba(255, 105, 0, 0.35) transparent;
+  }
+
+  .nav-tabs::-webkit-scrollbar {
+    height: 4px;
+  }
+
+  .nav-tabs::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  .nav-tabs::-webkit-scrollbar-thumb {
+    background: rgba(255, 105, 0, 0.35);
+    border-radius: 999px;
+  }
+
+  .nav-tabs:hover::-webkit-scrollbar-thumb {
+    background: rgba(255, 105, 0, 0.75);
+  }
+
   .forest-grid {
     background-image:
       radial-gradient(circle at 15% 20%, rgba(255, 105, 0, 0.16), transparent 42%),
