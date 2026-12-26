@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -16,14 +16,32 @@ from app.core.crypto import SecretDecryptionError, decrypt
 from app.core.exceptions import ForbiddenError
 from app.modules.crm.models import SocialAccount
 from app.modules.integrations.adapters import DeliveryResult, WhatsAppCloudAdapter
+from app.modules.integrations.models import (
+    ChannelBinding,
+    ChannelMessage,
+    WebhookEvent,
+    WhatsAppAccount,
+)
 from app.modules.integrations.whatsapp_service import account_token, resolve_account
-from app.modules.integrations.models import ChannelBinding, ChannelMessage, WhatsAppAccount, WebhookEvent
 
 logger = logging.getLogger("hertex.engage_bridge")
 
 
 def _phone_digits(value: str | None) -> str:
     return "".join(char for char in (value or "") if char.isdigit())
+
+
+def _as_utc(value: datetime) -> datetime:
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
+
+
+def _normalized_phone(column: Any) -> Any:
+    normalized = func.replace(column, "+", "")
+    for character in (" ", "-", "(", ")", ".", "\t"):
+        normalized = func.replace(normalized, character, "")
+    return normalized
 
 
 def verify_meta_signature(
@@ -140,13 +158,14 @@ async def _whatsapp_consent(
         return False
     subject: Contact | Lead | None = None
     for model in (Contact, Lead):
-        stmt = select(model).where(model.phone.is_not(None), model.is_active.is_(True))
+        stmt = select(model).where(
+            model.phone.is_not(None),
+            model.is_active.is_(True),
+            or_(_normalized_phone(model.phone) == target, model.phone == to),
+        )
         if tenant_id:
             stmt = stmt.where(model.tenant_id == tenant_id)
-        records = (await db.scalars(stmt.limit(1000))).all()
-        subject = next(
-            (record for record in records if _phone_digits(record.phone) == target), None
-        )
+        subject = await db.scalar(stmt.limit(1))
         if subject is not None:
             break
     if subject is None:
@@ -220,6 +239,7 @@ async def send_message(
     module: str | None = None,
     related_id: UUID | None = None,
     payload: dict[str, Any] | None = None,
+    message: dict[str, Any] | None = None,
     account_id: UUID | None = None,
     language: str | None = None,
     components: list[dict[str, Any]] | None = None,
@@ -241,13 +261,15 @@ async def send_message(
         "language": language or "en",
         **(payload or {}),
     }
+    if message:
+        data["message"] = message
     if components is not None:
         data["template_components"] = components
     if template_parameters is not None:
         data["template_parameters"] = template_parameters
     if consent is not None:
         data["consent"] = "opted_in" if consent else "unknown"
-    message = ChannelMessage(
+    record = ChannelMessage(
         tenant_id=tenant_id,
         channel=channel,
         direction="outbound",
@@ -257,61 +279,82 @@ async def send_message(
         payload=data,
         status="queued",
     )
-    db.add(message)
+    db.add(record)
     await db.flush()
 
     if channel == "whatsapp":
         tenant_account: WhatsAppAccount | None = None
         if tenant_id is not None:
             tenant_account = await resolve_account(db, tenant_id, account_id)
-        connected_account = None
+        connected_accounts: list[SocialAccount] = []
+        if tenant_account is None and tenant_id is not None and account_id is None:
+            connected_accounts = list(
+                (
+                    await db.scalars(
+                        select(SocialAccount)
+                        .where(
+                            SocialAccount.tenant_id == tenant_id,
+                            SocialAccount.channel == "whatsapp",
+                            SocialAccount.is_active.is_(True),
+                            SocialAccount.access_token_ciphertext.is_not(None),
+                        )
+                        .order_by(SocialAccount.created_at.asc())
+                    )
+                ).all()
+            )
         token = None
         phone_number_id = None
+        connection_error: ForbiddenError | None = None
+        now = datetime.now(timezone.utc)
         if tenant_account is not None:
             token = account_token(tenant_account)
             if not token:
                 raise ForbiddenError("WhatsApp account is not connected")
             if (
                 tenant_account.token_expires_at
-                and tenant_account.token_expires_at <= datetime.now(timezone.utc)
+                and _as_utc(tenant_account.token_expires_at) <= now
             ):
                 raise ForbiddenError("WhatsApp connection expired; reconnect the account")
             phone_number_id = tenant_account.phone_number_id
             data["whatsapp_account_id"] = str(tenant_account.id)
             data["waba_id"] = tenant_account.waba_id
-        elif tenant_id is not None and account_id is None:
-            connected_account = await db.scalar(
-                select(SocialAccount)
-                .where(
-                    SocialAccount.tenant_id == tenant_id,
-                    SocialAccount.channel == "whatsapp",
-                    SocialAccount.is_active.is_(True),
-                    SocialAccount.access_token_ciphertext.is_not(None),
-                )
-                .order_by(SocialAccount.created_at.asc())
-            )
-            if connected_account is not None:
+        else:
+            for connected_account in connected_accounts:
+                if connected_account.token_expires_at and _as_utc(
+                    connected_account.token_expires_at
+                ) <= now:
+                    connection_error = ForbiddenError(
+                        "WhatsApp connection expired; reconnect the account"
+                    )
+                    continue
                 try:
-                    token = decrypt(
+                    candidate_token = decrypt(
                         connected_account.access_token_ciphertext or b"",
                         connected_account.access_token_nonce or b"",
                         connected_account.access_token_key_version or 0,
                     )
-                except SecretDecryptionError as exc:
-                    raise ForbiddenError(
+                except SecretDecryptionError:
+                    connection_error = ForbiddenError(
                         "WhatsApp connection is unreadable; reconnect the account"
-                    ) from exc
-                if connected_account.token_expires_at and connected_account.token_expires_at <= datetime.now(timezone.utc):
-                    raise ForbiddenError("WhatsApp connection expired; reconnect the account")
+                    )
+                    continue
+                token = candidate_token
                 phone_number_id = connected_account.external_account_id
+                break
+            if phone_number_id is None and connection_error is not None:
+                raise connection_error
         if phone_number_id:
             data["phone_number_id"] = phone_number_id
         adapter = WhatsAppCloudAdapter(
             token=token,
             phone_number_id=phone_number_id,
         )
-        if template:
-            result: DeliveryResult = await adapter.send_template(
+        if message is not None:
+            result: DeliveryResult = await adapter.send(
+                to=to, body=body, template=template, message=message
+            )
+        elif template:
+            result = await adapter.send_template(
                 to=to,
                 name=template,
                 language=language or "en",
@@ -319,11 +362,11 @@ async def send_message(
             )
         else:
             result = await adapter.send(to=to, body=body, template=None)
-        message.status = result.status
-        message.external_id = result.external_id
+        record.status = result.status
+        record.external_id = result.external_id
         if result.status == "sent":
-            message.sent_at = datetime.now(timezone.utc)
-        message.payload = {
+            record.sent_at = datetime.now(timezone.utc)
+        record.payload = {
             **data,
             "delivery": {
                 "status": result.status,
@@ -340,9 +383,9 @@ async def send_message(
         channel,
         to,
         template,
-        message.status,
+        record.status,
         tenant_id,
-        message.id,
+        record.id,
         extra={"correlation_id": get_correlation_id(), "tenant_id": str(tenant_id)},
     )
-    return message
+    return record

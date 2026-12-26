@@ -45,6 +45,8 @@ ALLOWED_ACTIONS = {
     "goal",
 }
 SEND_ACTIONS = {"send_email", "send_whatsapp", "send_message"}
+WHATSAPP_MESSAGE_TYPES = {"text", "buttons", "carousel", "catalogue"}
+AWAITING_REPLY_STATUS = "awaiting_reply"
 TERMINAL_STATUSES = {"completed", "exited", "dead_letter"}
 ACTIVE_STATUSES = {"active", "waiting"}
 STALE_LOCK_SECONDS = 300
@@ -59,6 +61,42 @@ def _as_utc(value: datetime) -> datetime:
     if value.tzinfo is None:
         return value.replace(tzinfo=timezone.utc)
     return value.astimezone(timezone.utc)
+
+
+def _validate_whatsapp_message(index: int, message: Any) -> list[str]:
+    errors: list[str] = []
+    if not isinstance(message, dict):
+        return [f"step {index}: message must be an object"]
+    message_type = str(message.get("type") or "text").lower()
+    if message_type not in WHATSAPP_MESSAGE_TYPES:
+        errors.append(f"step {index}: unsupported WhatsApp message type '{message_type}'")
+        return errors
+    if message_type == "buttons":
+        buttons = message.get("buttons")
+        if not isinstance(buttons, list) or not 1 <= len(buttons) <= 3:
+            errors.append(f"step {index}: buttons requires between 1 and 3 buttons")
+        else:
+            for button_index, button in enumerate(buttons):
+                if not isinstance(button, dict) or not str(button.get("title") or "").strip():
+                    errors.append(f"step {index}: button {button_index} requires a title")
+    elif message_type == "carousel":
+        cards = message.get("cards")
+        if not isinstance(cards, list) or not 1 <= len(cards) <= 10:
+            errors.append(f"step {index}: carousel requires between 1 and 10 cards")
+        else:
+            for card_index, card in enumerate(cards):
+                if not isinstance(card, dict) or not str(card.get("body") or "").strip():
+                    errors.append(f"step {index}: carousel card {card_index} requires a body")
+    elif message_type == "catalogue":
+        products = message.get("products")
+        sections = message.get("sections")
+        if not str(message.get("catalog_id") or "").strip() and not products and not sections:
+            errors.append(f"step {index}: catalogue requires catalog_id, products or sections")
+        if products is not None and not isinstance(products, list):
+            errors.append(f"step {index}: catalogue products must be a list")
+        if sections is not None and not isinstance(sections, list):
+            errors.append(f"step {index}: catalogue sections must be a list")
+    return errors
 
 
 def validate_journey_steps(steps: Any) -> list[str]:
@@ -85,14 +123,20 @@ def validate_journey_steps(steps: Any) -> list[str]:
         elif action in SEND_ACTIONS:
             if action == "send_message" and not str(raw.get("channel") or "").strip():
                 errors.append(f"step {index}: send_message requires a channel")
-            if not str(raw.get("body") or raw.get("template") or "").strip():
+            message = raw.get("message")
+            if not str(raw.get("body") or raw.get("template") or "").strip() and not message:
                 errors.append(f"step {index}: {action} requires body or template")
-            if raw.get("channel") and str(raw["channel"]).lower() not in {
-                "email",
-                "whatsapp",
-                "sms",
-            }:
-                errors.append(f"step {index}: unsupported channel '{raw['channel']}'")
+            channel = str(raw.get("channel") or ("email" if action == "send_email" else "whatsapp"))
+            if channel.lower() not in {"email", "whatsapp", "sms"}:
+                errors.append(f"step {index}: unsupported channel '{channel}'")
+            if channel.lower() == "whatsapp" and message:
+                errors.extend(_validate_whatsapp_message(index, message))
+            if raw.get("wait_for_reply"):
+                routes = raw.get("reply_routes") or raw.get("on_reply")
+                if not isinstance(routes, dict) or not routes:
+                    errors.append(f"step {index}: wait_for_reply requires reply_routes")
+                elif any(not isinstance(target, (int, str)) for target in routes.values()):
+                    errors.append(f"step {index}: reply_routes targets must be step keys or indexes")
         elif action == "wait":
             if _delay_seconds(raw) <= 0:
                 errors.append(f"step {index}: wait requires a positive delay")
@@ -105,10 +149,19 @@ def validate_journey_steps(steps: Any) -> list[str]:
                 if target is not None and not isinstance(target, (int, str)):
                     errors.append(f"step {index}: {target_key} must be a step key or index")
     for index, raw in enumerate(steps):
-        if not isinstance(raw, dict) or str(raw.get("action") or "") != "branch":
+        if not isinstance(raw, dict):
             continue
-        for target_key in ("on_true", "on_false"):
-            target = raw.get(target_key)
+        targets: list[tuple[str, Any]] = []
+        if str(raw.get("action") or "") == "branch":
+            targets.extend((key, raw.get(key)) for key in ("on_true", "on_false"))
+        if raw.get("wait_for_reply"):
+            routes = raw.get("reply_routes") or raw.get("on_reply") or {}
+            if isinstance(routes, dict):
+                targets.extend((f"reply_routes.{key}", value) for key, value in routes.items())
+            fallback = raw.get("on_no_match")
+            if fallback is not None:
+                targets.append(("on_no_match", fallback))
+        for target_key, target in targets:
             if isinstance(target, str) and not target.isdigit() and target not in keys:
                 errors.append(f"step {index}: {target_key} references unknown step '{target}'")
     return errors
@@ -578,6 +631,7 @@ async def _perform_external_send(
         template=raw.get("template"),
         module="crm",
         related_id=related_id,
+        message=raw.get("message") if channel == "whatsapp" else None,
         payload={
             "source": "journey",
             "journey_id": str(enrollment.journey_id),
@@ -873,6 +927,19 @@ async def _run_enrollment(
                 await db.flush()
                 await db.commit()
                 return
+            if raw.get("wait_for_reply") and channel == "whatsapp":
+                execution.status = AWAITING_REPLY_STATUS
+                execution.result = {**result, "awaiting_reply": True}
+                execution.completed_at = None
+                execution.locked_at = None
+                execution.lock_owner = None
+                enrollment.status = AWAITING_REPLY_STATUS
+                enrollment.current_step = index + 1
+                enrollment.next_run_at = None
+                enrollment.error = None
+                await db.flush()
+                await db.commit()
+                return
             await _complete_ledger(execution, result, now)
             execution.last_error = None
             enrollment.current_step = index + 1
@@ -943,6 +1010,128 @@ async def _recover_stale_executions(
     if recovered:
         await db.flush()
     return recovered
+
+
+def _phone_digits(value: Any) -> str:
+    return "".join(char for char in str(value or "") if char.isdigit())
+
+
+async def _enrollment_phone(
+    db: AsyncSession, tenant_id: UUID, enrollment: JourneyEnrollment
+) -> Optional[str]:
+    if enrollment.lead_id:
+        lead = await db.scalar(
+            select(Lead).where(Lead.id == enrollment.lead_id, Lead.tenant_id == tenant_id)
+        )
+        if lead is not None:
+            return lead.phone
+    if enrollment.contact_id:
+        contact = await db.scalar(
+            select(Contact).where(
+                Contact.id == enrollment.contact_id, Contact.tenant_id == tenant_id
+            )
+        )
+        if contact is not None:
+            return contact.phone
+    if enrollment.customer_id:
+        from app.modules.sales.models import Customer
+
+        customer = await db.scalar(
+            select(Customer).where(
+                Customer.id == enrollment.customer_id, Customer.tenant_id == tenant_id
+            )
+        )
+        if customer is not None:
+            return customer.phone
+    return None
+
+
+async def handle_whatsapp_reply(
+    db: AsyncSession,
+    tenant_id: UUID,
+    phone: str | None,
+    reply_value: str | None,
+    external_message_id: str | None = None,
+) -> int:
+    """Resume WhatsApp journeys waiting on a button/list reply.
+
+    Returns the number of enrollments advanced. Duplicate webhook deliveries are
+    safe because each waiting execution is completed exactly once.
+    """
+    target = _phone_digits(phone)
+    value = str(reply_value or "").strip()
+    if not target or not value:
+        return 0
+    enrollments = list(
+        (
+            await db.scalars(
+                select(JourneyEnrollment).where(
+                    JourneyEnrollment.tenant_id == tenant_id,
+                    JourneyEnrollment.status == AWAITING_REPLY_STATUS,
+                )
+            )
+        ).all()
+    )
+    now = _now()
+    handled = 0
+    for enrollment in enrollments:
+        recipient = await _enrollment_phone(db, tenant_id, enrollment)
+        if _phone_digits(recipient) != target:
+            continue
+        execution = await db.scalar(
+            select(JourneyStepExecution)
+            .where(
+                JourneyStepExecution.tenant_id == tenant_id,
+                JourneyStepExecution.enrollment_id == enrollment.id,
+                JourneyStepExecution.status == AWAITING_REPLY_STATUS,
+            )
+            .order_by(JourneyStepExecution.step_index.desc())
+            .limit(1)
+        )
+        if execution is None:
+            continue
+        journey = await db.scalar(
+            select(Journey).where(
+                Journey.id == enrollment.journey_id, Journey.tenant_id == tenant_id
+            )
+        )
+        if journey is None:
+            continue
+        definition = await journey_definition(db, journey, enrollment)
+        steps = definition.get("steps") or []
+        step = (execution.payload or {}).get("step") or {}
+        routes = step.get("reply_routes") or step.get("on_reply") or {}
+        next_target: Any = None
+        if isinstance(routes, dict):
+            next_target = routes.get(value)
+            if next_target is None:
+                next_target = next(
+                    (route for key, route in routes.items() if str(key).lower() == value.lower()),
+                    None,
+                )
+        if next_target is None:
+            next_target = step.get("on_no_match", execution.step_index + 1)
+        next_index = _resolve_step_index(steps, next_target, execution.step_index + 1)
+        await _complete_ledger(
+            execution,
+            {
+                **(execution.result or {}),
+                "reply": value,
+                "reply_message_id": external_message_id,
+                "next_step": next_index,
+            },
+            now,
+        )
+        enrollment.current_step = next_index
+        enrollment.status = "active"
+        enrollment.next_run_at = now
+        enrollment.completed_at = None
+        enrollment.exit_reason = None
+        enrollment.error = None
+        handled += 1
+    if handled:
+        await db.flush()
+    return handled
 
 
 async def process_journeys(db: AsyncSession, user: User) -> int:

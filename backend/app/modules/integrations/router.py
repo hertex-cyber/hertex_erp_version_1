@@ -80,6 +80,20 @@ def _first_value(data: dict[str, Any], *keys: str) -> Optional[str]:
     return None
 
 
+def _reply_value(message: dict[str, Any]) -> Optional[str]:
+    """Extract a button/list selection from a WhatsApp inbound message."""
+    interactive = message.get("interactive") or {}
+    for group in ("button_reply", "list_reply"):
+        reply = interactive.get(group) or {}
+        if reply.get("id") or reply.get("title"):
+            return str(reply.get("id") or reply.get("title"))
+    button = message.get("button") or {}
+    if button.get("payload") or button.get("text"):
+        return str(button.get("payload") or button.get("text"))
+    text = (message.get("text") or {}).get("body")
+    return str(text) if text else None
+
+
 def _field_map(value: dict[str, Any], fetched: dict[str, Any]) -> dict[str, Any]:
     rows = fetched.get("field_data") or value.get("field_data") or []
     fields: dict[str, Any] = {}
@@ -354,6 +368,7 @@ async def _whatsapp_webhook(
                     (message.get("text") or {}).get("body")
                     or message.get("caption")
                     or (message.get("button") or {}).get("text")
+                    or _reply_value(message)
                     or ""
                 )
                 contact_name = (contact.get("profile") or {}).get("name")
@@ -368,6 +383,17 @@ async def _whatsapp_webhook(
                         occurred_at=_parse_timestamp(message.get("timestamp")),
                         payload=message,
                     )
+                    reply_value = _reply_value(message)
+                    if reply_value:
+                        from app.modules.crm.journeys import handle_whatsapp_reply
+
+                        await handle_whatsapp_reply(
+                            db,
+                            tenant_id,
+                            phone,
+                            reply_value,
+                            external_message_id=str(external_id),
+                        )
                     record = ChannelMessage(
                         tenant_id=tenant_id,
                         channel="whatsapp",
@@ -763,6 +789,7 @@ async def send_channel_message(
         to=payload.to,
         body=payload.body,
         template=payload.template,
+        message=payload.message or None,
         module=payload.module,
         related_id=payload.related_id,
         account_id=payload.account_id,
