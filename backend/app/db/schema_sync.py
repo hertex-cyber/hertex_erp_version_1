@@ -40,6 +40,16 @@ def _quote(conn: Connection, value: str) -> str:
     return conn.dialect.identifier_preparer.quote(value)
 
 
+def _python_default(column):
+    arg = getattr(getattr(column, "default", None), "arg", None)
+    while getattr(arg, "__closure__", None):
+        cells = [cell.cell_contents for cell in arg.__closure__]
+        if len(cells) != 1:
+            break
+        arg = cells[0]
+    return arg
+
+
 def _default_sql(conn: Connection, column) -> str | None:
     if column.server_default is not None:
         arg = column.server_default.arg
@@ -63,7 +73,7 @@ def _default_sql(conn: Connection, column) -> str | None:
     if isinstance(column_type, (Integer, Numeric, Float)):
         return "0"
     if isinstance(column_type, JSON):
-        return "'{}'"
+        return "'[]'" if _python_default(column) is list else "'{}'"
     if isinstance(column_type, DateTime):
         return "CURRENT_TIMESTAMP"
     if isinstance(column_type, Date):
@@ -73,6 +83,26 @@ def _default_sql(conn: Connection, column) -> str | None:
     if isinstance(column_type, (String, Text)):
         return "''"
     return None
+
+
+def repair_json_list_defaults(conn: Connection) -> list[str]:
+    """Repair legacy JSON list columns that were created with the `{}` default."""
+    repaired: list[str] = []
+    for table in Base.metadata.tables.values():
+        for column in table.columns:
+            if not isinstance(column.type, JSON) or _python_default(column) is not list:
+                continue
+            table_sql = _quote(conn, table.name)
+            column_sql = _quote(conn, column.name)
+            result = conn.execute(
+                text(
+                    f"UPDATE {table_sql} SET {column_sql} = '[]' "
+                    f"WHERE TRIM(CAST({column_sql} AS TEXT)) IN ('{{}}', 'null')"
+                )
+            )
+            if result.rowcount:
+                repaired.append(f"{table.name}.{column.name}:{result.rowcount}")
+    return repaired
 
 
 def _widen_column_if_needed(
@@ -209,6 +239,8 @@ def sync_schema(conn: Connection) -> list[str]:
                     exc,
                 )
 
+    repaired_columns = repair_json_list_defaults(conn)
+
     if added_columns:
         logger.info(
             "schema_sync.added_columns count=%s columns=%s",
@@ -220,6 +252,12 @@ def sync_schema(conn: Connection) -> list[str]:
             "schema_sync.widened_columns count=%s columns=%s",
             len(widened_columns),
             ",".join(widened_columns),
+        )
+    if repaired_columns:
+        logger.info(
+            "schema_sync.repaired_json_list_columns count=%s columns=%s",
+            len(repaired_columns),
+            ",".join(repaired_columns),
         )
     return added_columns
 

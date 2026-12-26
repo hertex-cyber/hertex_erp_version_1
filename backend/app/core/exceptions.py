@@ -1,5 +1,4 @@
 import logging
-import secrets
 from typing import Any
 
 from fastapi import FastAPI, Request, status
@@ -7,8 +6,6 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
-
-from app.core.config import settings
 
 logger = logging.getLogger("hertex")
 
@@ -96,9 +93,7 @@ def register_exception_handlers(app: FastAPI) -> None:
             exc_info=True,
             extra={"path": request.url.path},
         )
-        body = _error_body("Internal server error", "internal_error")
-        if settings.ENVIRONMENT == "development" and secrets.compare_digest(
-            request.headers.get("x-hertex-diag", ""), "diag-7f3a9c2e5b8d4f10"
-        ):
-            body["debug"] = f"{type(exc).__name__}: {exc}"[:4000]
-        return JSONResponse(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, content=body)
+        return JSONResponse(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            content=_error_body("Internal server error", "internal_error"),
+        )

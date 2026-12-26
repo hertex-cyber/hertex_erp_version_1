@@ -3,9 +3,15 @@ from decimal import Decimal
 from typing import Any, Optional
 from uuid import UUID
 
-from pydantic import EmailStr, Field
+from pydantic import EmailStr, Field, field_validator
 
 from app.core.schemas import ORMModel
+
+
+def _coerce_menu_keys(value: Any) -> Any:
+    if value is None or isinstance(value, dict):
+        return []
+    return value
 
 
 class TenantCreate(ORMModel):
@@ -63,6 +69,11 @@ class RoleRead(ORMModel):
     menu_keys: list[str] = []
     permissions: list[PermissionRead] = []
 
+    @field_validator("menu_keys", mode="before")
+    @classmethod
+    def normalize_menu_keys(cls, value: Any) -> Any:
+        return _coerce_menu_keys(value)
+
 
 class UserRead(ORMModel):
     id: UUID
@@ -79,6 +90,11 @@ class UserRead(ORMModel):
     created_at: datetime
     menu_keys: list[str] = []
     roles: list[RoleRead] = []
+
+    @field_validator("menu_keys", mode="before")
+    @classmethod
+    def normalize_menu_keys(cls, value: Any) -> Any:
+        return _coerce_menu_keys(value)
 
 
 class UserCreate(ORMModel):
